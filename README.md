@@ -58,11 +58,12 @@ cd frontend
 pnpm install --frozen-lockfile
 pnpm run build
 pnpm test
+python -m pip install -r ../backend/requirements.txt
 pnpm exec playwright install --with-deps chromium
 pnpm run test:browser
 ```
 
-Use Node.js 24 and pnpm 11.25.0 for the standalone frontend build.
+Use Node.js 24 and pnpm 11.25.0 for the standalone frontend build. Browser tests also start FastAPI with a temporary SQLite database and a stubbed Puter SDK.
 
 ## Deployment plan and milestones
 

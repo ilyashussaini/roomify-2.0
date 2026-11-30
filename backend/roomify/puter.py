@@ -1,6 +1,8 @@
 """Authorize a trusted publisher and issue a capability scoped to one browser render."""
+import hashlib
 import hmac
 import os
+import secrets
 
 from fastapi import HTTPException
 
@@ -20,12 +22,23 @@ def publisher_key():
     return key if len(key) >= 32 else b""
 
 
-def completion_token(project_id, design_id):
-    return hmac.digest(publisher_key(), f"puter-result/{project_id}/{design_id}".encode(), "sha256").hex()
+def issue_ticket():
+    token = secrets.token_urlsafe(32)
+    return token, hashlib.sha256(token.encode()).digest()
 
 
-def authorize(header, expected):
+def authorize_publisher(header):
     if not publisher_key():
         raise HTTPException(403, "Puter publishing is disabled on this installation.")
-    if not header or not hmac.compare_digest(header.encode(), b"Bearer " + expected):
+    if not header or not hmac.compare_digest(header.encode(), b"Bearer " + publisher_key()):
         raise HTTPException(403, "Roomify publishing authorization was declined.")
+
+
+def authorize_ticket(header, digest):
+    if not publisher_key():
+        raise HTTPException(403, "Puter publishing is disabled on this installation.")
+    if header and header.startswith("Bearer ") and digest is not None:
+        supplied = hashlib.sha256(header[7:].encode()).digest()
+        if hmac.compare_digest(supplied, digest):
+            return
+    raise HTTPException(403, "Invalid study completion ticket.")

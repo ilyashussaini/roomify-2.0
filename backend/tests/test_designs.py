@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 from base64 import b64encode
 from email import policy
 from email.parser import BytesParser
@@ -16,7 +17,7 @@ from sqlalchemy.orm import sessionmaker
 
 from roomify import main, render
 from roomify.brief import DEFAULT_IMAGE_MODEL, STYLE_BRIEFS
-from roomify.storage import Base, Design, DesignBrief, Project
+from roomify.storage import Base, Design, DesignBrief, Project, PuterTicket
 
 
 @pytest.fixture
@@ -418,6 +419,44 @@ def test_puter_saved_image_and_capability_scope(store, publisher):
         assert history["source_revision"] == 1
         assert "completion_token" not in history and "prompt" not in history
         assert client.get("/api/gallery").json()["designs"][0]["provider"] == "puter"
+
+
+def test_two_publishers_can_only_finish_their_own_jobs(store, publisher, monkeypatch):
+    with TestClient(main.app) as client:
+        second = client.post("/api/projects", data={"name": "Second project"},
+                             files={"image": ("plan.png", output_png((64, 64)), "image/png")})
+        assert second.status_code == 201
+        projects = ["p", second.json()["id"]]
+        jobs = []
+        for project in projects:
+            response = client.post(f"/api/projects/{project}/designs", headers=publisher,
+                                   json={"provider": "puter", "style": "Modern"})
+            assert response.status_code == 202
+            jobs.append(response.json())
+
+        for i, (project, job) in enumerate(zip(projects, jobs)):
+            base = f"/api/projects/{project}/designs/{job['id']}"
+            other = {"Authorization": "Bearer " + jobs[1 - i]["completion_token"]}
+            with store() as session:
+                digest = session.get(PuterTicket, job["id"]).digest
+                assert digest == hashlib.sha256(job["completion_token"].encode()).digest()
+            for invalid in (other, publisher, {"Authorization": "Bearer " + digest.hex()}):
+                assert client.put(base + "/puter-result", headers=invalid,
+                                  content=output_png((64, 64))).status_code == 403
+                assert client.post(base + "/puter-failure?reason=provider", headers=invalid).status_code == 403
+            assert client.get(f"/api/projects/{project}/designs").json()["designs"][0]["status"] == "running"
+            assert client.get(base + "/image").status_code == 409
+
+        # Rotating the shared start key must leave both independent completion tickets usable.
+        monkeypatch.setenv("PUTER_STUDIO_KEY", "replacement-fixture-key-for-starting-jobs")
+        for i, (project, job) in enumerate(zip(projects, jobs)):
+            base = f"/api/projects/{project}/designs/{job['id']}"
+            own = {"Authorization": "Bearer " + job["completion_token"]}
+            if i == 0:
+                assert client.put(base + "/puter-result", headers=own,
+                                  content=output_png((64, 64))).json()["status"] == "ready"
+            else:
+                assert client.post(base + "/puter-failure?reason=provider", headers=own).json()["status"] == "failed"
 
 
 def test_puter_failure_and_abandoned_tab(store, publisher, monkeypatch):

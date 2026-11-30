@@ -1,8 +1,19 @@
-import { useEffect, useState } from 'react'
-import { loadPuter, renderPuter, savePuterImage, type PendingImage, type PuterSDK } from './puter'
+import { useEffect, useState, useSyncExternalStore } from 'react'
+import { downloadPuterImage, loadPuter, renderPuter, savePuterImage, type PendingImage, type PuterSDK } from './puter'
 
-// Retain a returned image across Studio navigation if the connection to Roomify fails.
-const unsaved = new Map<string, PendingImage>()
+// A render can finish while its controls are unmounted. Keep the operation in this tab.
+type Operation = { busy: boolean; waiting?: boolean; result?: PendingImage; error?: string }
+const operations = new Map<string, Operation>()
+const changes = new EventTarget()
+function update(path: string, state?: Operation) {
+  if (state) operations.set(path, state)
+  else operations.delete(path)
+  changes.dispatchEvent(new Event('change'))
+}
+function subscribe(listener: () => void) {
+  changes.addEventListener('change', listener)
+  return () => changes.removeEventListener('change', listener)
+}
 
 export function PuterControls({
   path,
@@ -20,11 +31,13 @@ export function PuterControls({
   const [sdk, setSdk] = useState<PuterSDK>()
   const [signedIn, setSignedIn] = useState(false)
   const [loadAttempt, setLoadAttempt] = useState(0)
-  const [busy, setBusy] = useState(false)
+  const [signingIn, setSigningIn] = useState(false)
   const [key, setKey] = useState('')
   const [approved, setApproved] = useState(false)
   const [error, setError] = useState('')
-  const [result, setResult] = useState(() => unsaved.get(path))
+  const operation = useSyncExternalStore(subscribe, () => operations.get(path))
+  const result = operation?.result
+  const busy = signingIn || Boolean(operation?.busy)
   const [download, setDownload] = useState('')
   useEffect(() => {
     let active = true
@@ -44,7 +57,10 @@ export function PuterControls({
     }
   }, [loadAttempt])
   useEffect(() => {
-    if (!result) return
+    if (!result?.image) {
+      setDownload('')
+      return
+    }
     const url = URL.createObjectURL(result.image)
     setDownload(url)
     return () => URL.revokeObjectURL(url)
@@ -53,42 +69,48 @@ export function PuterControls({
   async function signIn() {
     if (!sdk) return
     setError('')
-    setBusy(true)
+    setSigningIn(true)
     try {
       await sdk.auth.signIn()
       setSignedIn(sdk.auth.isSignedIn())
     } catch {
       setError('Sign-in did not finish. Allow the Puter popup and try again.')
     } finally {
-      setBusy(false)
+      setSigningIn(false)
     }
   }
 
   async function submit() {
-    if (busy || (!sdk && !result)) return
-    setBusy(true)
+    if (operations.get(path)?.busy || signingIn) return
+    if (!result && (!approved || !key || pending)) return
     setError('')
     let image = result
+    update(path, { busy: true, result: image })
     try {
       if (!image) {
-        if (!sdk || !approved || !key || pending) return
+        if (!sdk) throw new Error('Sign in to Puter before generating.')
         setApproved(false)
-        image = await renderPuter(sdk, path, key, settings, onStart)
-        unsaved.set(path, image)
+        image = await renderPuter(sdk, path, key, settings, onStart, () =>
+          update(path, { busy: true, waiting: true }),
+        )
+        update(path, { busy: true, result: image })
       }
-      await savePuterImage(image)
-      unsaved.delete(path)
-      setResult(undefined)
+      const bytes = image.image ?? (await downloadPuterImage(image.src))
+      image = { ...image, image: bytes }
+      update(path, { busy: true, result: image })
+      await savePuterImage(image, bytes)
+      update(path)
     } catch (e) {
       if (image) {
-        setResult(image)
-        setError('The image is available in this tab. Retry saving or download a copy before closing it.')
+        const message = image.image
+          ? 'The image is available in this tab. Retry saving or download a copy before closing it.'
+          : 'Puter returned an image, but the download failed. Retry while the image link is available.'
+        update(path, { busy: false, result: image, error: message })
       } else {
-        setError(e instanceof Error ? e.message : 'Could not start this study.')
+        update(path, { busy: false, error: e instanceof Error ? e.message : 'Could not start this study.' })
       }
     } finally {
       setSignedIn(sdk?.auth.isSignedIn() ?? false)
-      setBusy(false)
       refresh()
     }
   }
@@ -106,8 +128,13 @@ export function PuterControls({
       {result ? (
         <>
           <button className="primary generate" disabled={busy} onClick={submit}>
-            Retry saving image
+            {busy
+              ? (result.image ? 'Saving image…' : 'Downloading image…')
+              : (result.image ? 'Retry saving image' : 'Retry image download and save')}
           </button>
+          {!result.image && result.src.startsWith('https:') && (
+            <a href={result.src} target="_blank" rel="noreferrer">Open returned image</a>
+          )}
           {download && (
             <a href={download} download="roomify-puter-concept">
               Download returned image
@@ -117,8 +144,7 @@ export function PuterControls({
             className="text-btn"
             disabled={busy}
             onClick={() => {
-              unsaved.delete(path)
-              setResult(undefined)
+              update(path)
               setError('')
             }}
           >
@@ -157,9 +183,12 @@ export function PuterControls({
           </button>
         </>
       )}
-      {error && (
+      {operation?.waiting && (
+        <p role="status">Puter has not confirmed the outcome. Keep this tab open to receive the image.</p>
+      )}
+      {(operation?.error || error) && (
         <p role="alert" className="error">
-          {error}
+          {operation?.error || error}
         </p>
       )}
     </>

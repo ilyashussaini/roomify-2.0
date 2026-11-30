@@ -59,13 +59,19 @@ type Ticket = {
   ratio: { w: number; h: number }
   completion_token: string
 }
-export type PendingImage = { url: string; token: string; image: Blob }
+export type PendingImage = { url: string; token: string; src: string; image?: Blob }
 
-export function savePuterImage(result: PendingImage) {
+export async function downloadPuterImage(src: string) {
+  const response = await fetch(src, { credentials: 'omit', signal: AbortSignal.timeout(30000) })
+  if (!response.ok) throw new Error('Image download failed.')
+  return response.blob()
+}
+
+export function savePuterImage(result: PendingImage, image: Blob) {
   return request(result.url + '/puter-result', {
     method: 'PUT',
     headers: { Authorization: 'Bearer ' + result.token },
-    body: result.image,
+    body: image,
     signal: AbortSignal.timeout(30000),
   })
 }
@@ -76,6 +82,7 @@ export async function renderPuter(
   key: string,
   settings: { style: string; lighting: string; floor_finish: string },
   started: (id: string) => void,
+  stillWaiting: () => void,
 ): Promise<PendingImage> {
   if (!sdk.auth.isSignedIn()) throw new Error('Sign in to Puter before generating.')
   let remaining: number
@@ -112,30 +119,17 @@ export async function renderPuter(
     reason = 'session'
     if (!sdk.auth.isSignedIn()) throw new Error()
     reason = 'provider'
-    const deadline = new Promise<never>((_, reject) => {
-      timer = setTimeout(
-        () => {
-          reason = 'timeout'
-          reject(new Error())
-        },
-        5 * 60 * 1000,
-      )
+    timer = setTimeout(stillWaiting, 5 * 60 * 1000)
+    const image = await sdk.ai.txt2img(job.prompt, {
+      provider: 'gemini',
+      model: job.model,
+      input_image: plan,
+      ratio: job.ratio,
     })
-    const image = await Promise.race([
-      sdk.ai.txt2img(job.prompt, {
-        provider: 'gemini',
-        model: job.model,
-        input_image: plan,
-        ratio: job.ratio,
-      }),
-      deadline,
-    ])
     if (!image?.src) throw new Error()
     const src = new URL(image.src)
     if (!['data:', 'blob:', 'https:'].includes(src.protocol)) throw new Error()
-    const response = await fetch(src, { credentials: 'omit', signal: AbortSignal.timeout(30000) })
-    if (!response.ok) throw new Error()
-    return { url, token: job.completion_token, image: await response.blob() }
+    return { url, token: job.completion_token, src: src.href }
   } catch (err) {
     const providerError = err as { code?: string; error?: { code?: string } | string } | null
     const code =
