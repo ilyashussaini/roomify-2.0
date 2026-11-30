@@ -126,15 +126,17 @@ To try the detector in the editor, run `docker compose up -d` after building, th
 
 ## Design studio
 
-Choose a style, lighting and floor finish, then generate a design. **Local mock** is the default. It projects the uploaded raster into a schematic oblique view and applies the chosen materials and lighting locally. **OpenAI** uses the normalized PNG as an image-edit reference for a furnished cutaway concept. Square, landscape and portrait plans request corresponding output frames. The style briefs distinguish Modern walnut and brushed metal, Scandinavian birch and textiles, Minimalist tonal finishes, and Industrial steel, leather and brick.
+Choose a style, lighting and floor finish, then generate a design. **Local mock** is the default. It projects the uploaded raster into a schematic oblique view and applies the chosen materials and lighting locally. **Real AI · OpenAI (paid)** uses the normalized PNG as an image-edit reference for a furnished cutaway concept. Square, landscape and portrait plans request corresponding output frames. The style briefs distinguish Modern walnut and brushed metal, Scandinavian birch and textiles, Minimalist tonal finishes, and Industrial steel, leather and brick.
 
-The prompt asks the model to follow the footprint, relative room sizes, doors, windows and circulation. Compare the result with the original drawing before using it. Furnishings, proportions, openings and boundaries can differ. The source raster remains the reference even after a user edits a room overlay.
+The prompt asks the model to follow the footprint, relative room sizes, doors, windows and circulation. Compare the result with the original drawing before using it. Furnishings, proportions, openings and boundaries can differ. For new live jobs, the worker also receives a snapshot of the saved room extents and recognized room uses. A completed AI study opens full-frame, with slider and side-by-side controls. Treat it as a visual concept. CAD/BIM dimensions require separate verification.
 
 **Regenerate** creates a separate history entry using the current controls. Select an earlier entry in **Saved designs** to compare its image with the plan. **Reuse selected design settings** copies that entry's style, lighting and floor finish into the controls. The selected renderer stays visible, including the cost notice for OpenAI.
 
+See the [provider audit, evaluation set, review rubric and proposed live budget](docs/visualization-evaluation.md). Photorealism and layout fidelity await an approved live trial.
+
 ### Enable live generation
 
-Set `VISUALIZATION_PROVIDER=openai` in the private root `.env`, supply an image-enabled `OPENAI_API_KEY` and choose an accessible `OPENAI_IMAGE_MODEL` (default `gpt-image-2`). Apply the configuration with `docker compose up -d --build`. Select **OpenAI** in the studio to submit a live request. Only the worker container receives the key. Each accepted request can incur a charge. Keep deployments behind access control while using the shared project library. [OpenAI image edits API](https://developers.openai.com/api/reference/resources/images/methods/edit)
+Set `VISUALIZATION_PROVIDER=openai` in the private root `.env`, supply an image-enabled `OPENAI_API_KEY` and choose an accessible `OPENAI_IMAGE_MODEL` (default `gpt-image-2.6-sunburst`). Apply the configuration with `docker compose up -d --build`. Select **Real AI · OpenAI (paid)** in the studio to submit a live request. Only the worker container receives the key. Each accepted request can incur a charge. Keep deployments behind access control while using the shared project library. [OpenAI image edits API](https://developers.openai.com/api/reference/resources/images/methods/edit)
 
 ### Job lifecycle and storage
 
