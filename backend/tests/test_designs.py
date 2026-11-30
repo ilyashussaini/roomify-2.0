@@ -361,3 +361,81 @@ def test_gallery_pages_and_thumbnails(store):
             with Image.open(BytesIO(thumb.content)) as image:
                 assert image.width <= 560 and image.height <= 360
             assert client.get(path).headers["content-type"] == "image/png"
+
+
+@pytest.fixture
+def publisher(monkeypatch):
+    key = "authorized-local-test-publisher-key"
+    monkeypatch.setenv("PUTER_STUDIO_KEY", key)
+    return {"Authorization": f"Bearer {key}"}
+
+
+def puter_study(client, headers):
+    return client.post("/api/projects/p/designs", headers=headers,
+                       json={"provider": "puter", "style": "Industrial", "lighting": "Overcast"})
+
+
+def test_puter_requires_authorized_publisher(store, monkeypatch, publisher):
+    with TestClient(main.app) as client:
+        assert puter_study(client, {}).status_code == 403
+        assert puter_study(client, {"Authorization": "Bearer unknown"}).status_code == 403
+        monkeypatch.delenv("PUTER_STUDIO_KEY")
+        assert not client.get("/api/projects/p/designs").json()["puter"]
+        assert puter_study(client, publisher).status_code == 403
+        assert not main.list_designs("p")["designs"]
+
+
+def test_puter_saved_image_and_capability_scope(store, publisher):
+    with TestClient(main.app) as client:
+        room = dict(id="1", name="Kitchen", x=.1, y=.2, width=.3, height=.4)
+        with store.begin() as session:
+            session.get(Project, "p").status = "ready"
+        assert client.put("/api/projects/p/rooms", json={"rooms": [room], "revision": 0}).status_code == 200
+        first = puter_study(client, publisher)
+        assert first.status_code == 202
+        job = first.json()
+        assert job["model"] == "gemini-3.1-flash-image" and job["ratio"] == {"w": 3, "h": 2}
+        assert "kitchen [10.0, 20.0, 40.0, 60.0]" in job["prompt"]
+        assert job["source_revision"] == 1
+        assert puter_study(client, publisher).status_code == 409
+        assert not render.process_design(store)
+        base = "/api/projects/p/designs/" + job["id"]
+        path = base + "/puter-result"
+        ticket = {"Authorization": "Bearer " + job["completion_token"]}
+        assert client.put(path, content=b"image").status_code == 403
+        assert client.put(path, headers=publisher, content=b"image").status_code == 403
+        assert client.put(path.replace("/p/", "/other/"), headers=ticket).status_code == 403
+        assert client.put(path, headers=ticket, content=b"not a raster").status_code == 422
+        assert client.put(path, headers=ticket, content=b"0" * (main.MAX_UPLOAD + 1)).status_code == 413
+        result = client.put(path, content=output_png((128, 96)), headers=ticket)
+        assert result.status_code == 200 and result.json()["status"] == "ready"
+        stored = client.get(base + "/image").content
+        assert Image.open(BytesIO(stored)).getpixel((2, 2)) == (255, 255, 240)
+        assert client.put(path, headers=ticket, content=b"duplicate").status_code == 200
+        assert client.post(base + "/puter-failure?reason=timeout", headers=ticket).status_code == 409
+        assert client.get(base + "/image").content == stored
+        history, = client.get("/api/projects/p/designs").json()["designs"]
+        assert history["source_revision"] == 1
+        assert "completion_token" not in history and "prompt" not in history
+        assert client.get("/api/gallery").json()["designs"][0]["provider"] == "puter"
+
+
+def test_puter_failure_and_abandoned_tab(store, publisher, monkeypatch):
+    with TestClient(main.app) as client:
+        first = puter_study(client, publisher).json()
+        endpoint = "/api/projects/p/designs/" + first["id"] + "/puter-failure?reason=allowance"
+        assert client.post(endpoint).status_code == 403
+        first_ticket = {"Authorization": "Bearer " + first["completion_token"]}
+        assert client.post(endpoint, headers=first_ticket).json()["status"] == "failed"
+        second = puter_study(client, publisher).json()
+        path = "/api/projects/p/designs/" + second["id"] + "/puter-result"
+        assert client.put(path, headers=first_ticket).status_code == 403
+        with store.begin() as session:
+            session.get(Design, second["id"]).started_at -= render.STALE_AFTER + 1
+        assert client.put(path, headers={"Authorization": "Bearer " + second["completion_token"]}).status_code == 409
+        monkeypatch.setattr(render, "generate", lambda *a: pytest.fail("Worker attempted a browser render"))
+        assert render.process_design(store)
+        jobs = main.list_designs("p")["designs"]
+        assert all(j["status"] == "failed" and j["attempts"] == 1 for j in jobs)
+        assert any("browser" in j["error"] for j in jobs)
+        assert not client.get("/api/gallery").json()["designs"]

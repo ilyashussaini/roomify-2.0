@@ -421,3 +421,114 @@ test('a saved AI study opens full-frame and can be compared without submitting a
   await page.getByLabel('Renderer').selectOption('openai')
   await expect(page.getByText(/Sends your plan and saved room guidance/)).toBeVisible()
 })
+
+test('Puter requires sign-in and one-image consent; a failed save retries only the upload', async ({
+  page,
+}) => {
+  await workspace(page)
+  let sdkLoads = 0
+  let starts = 0
+  let saves = 0
+  let status = ''
+  const image = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l6kAAAAASUVORK5CYII=',
+    'base64',
+  )
+  await page.route('**/api/projects/p1/image', (route) =>
+    route.fulfill({ body: image, contentType: 'image/png' }),
+  )
+  await page.route('https://js.puter.com/v2/', (route) => {
+    sdkLoads++
+    return route.fulfill({
+      contentType: 'application/javascript',
+      body: `
+      let signIns = 0, checks = 0;
+      window.puter = {
+        auth: {
+          isSignedIn: () => signIns >= 2,
+          getMonthlyUsage: async () => ({allowanceInfo: {remaining: checks++ ? 42 : 0}}),
+          signIn: async () => { if (++signIns === 1) throw new Error('popup closed'); }
+        },
+        ai: { txt2img: async (prompt, options) => {
+          if (prompt !== 'saved room guidance' || options.provider !== 'gemini' ||
+              options.model !== 'gemini-3.1-flash-image' || options.input_image.type !== 'image/png' ||
+              options.input_image.size !== ${image.length} || options.ratio.w !== 3) throw new Error('incorrect parameters');
+          window.fixtureEdits = (window.fixtureEdits || 0) + 1;
+          const img = new Image();
+          img.src = 'data:image/png;base64,${image.toString('base64')}';
+          return img;
+        }}
+      }`,
+    })
+  })
+  const record = {
+    ...defaults,
+    id: 'browser',
+    provider: 'puter',
+    model: 'gemini-3.1-flash-image',
+    source_revision: 3,
+  }
+  await page.route('**/api/projects/p1/designs', (route) => {
+    if (route.request().method() === 'POST') {
+      expect(route.request().headers().authorization).toBe('Bearer test-publisher')
+      expect(route.request().postDataJSON()).toMatchObject({ provider: 'puter', style: 'Modern' })
+      starts++
+      status = 'running'
+      return route.fulfill({
+        status: 202,
+        json: {
+          ...record,
+          status,
+          completion_token: 'single-job',
+          prompt: 'saved room guidance',
+          ratio: { w: 3, h: 2 },
+        },
+      })
+    }
+    return route.fulfill({
+      json: {
+        puter: true,
+        live: false,
+        styles: ['Modern'],
+        lighting: ['Daylight'],
+        floor_finishes: ['Style palette'],
+        designs: status ? [{ ...record, status }] : [],
+      },
+    })
+  })
+  await page.route('**/api/projects/p1/designs/browser/puter-result', (route) => {
+    expect(route.request().headers().authorization).toBe('Bearer single-job')
+    expect(route.request().postDataBuffer()).toEqual(image)
+    if (++saves === 1) return route.fulfill({ status: 503, json: {} })
+    status = 'ready'
+    return route.fulfill({ json: { ...record, status } })
+  })
+  await page.goto('/#/studio/p1')
+  const renderer = page.getByLabel('Renderer')
+  await expect(renderer).toHaveValue('mock')
+  expect(sdkLoads).toBe(0)
+  await renderer.selectOption('puter')
+  const signIn = page.getByRole('button', { name: 'Sign in to Puter' })
+  await signIn.click()
+  await expect(page.getByRole('alert')).toContainText('Sign-in did not finish')
+  await signIn.click()
+  const generate = page.getByRole('button', { name: 'Generate with Puter AI' })
+  await page.getByLabel('Roomify publishing key').fill('test-publisher')
+  await expect(generate).toBeDisabled()
+  expect(starts).toBe(0)
+  await page.getByRole('checkbox').check()
+  await generate.click()
+  await expect(page.getByRole('alert')).toContainText('allowance is exhausted')
+  expect(starts).toBe(0)
+  await page.getByRole('checkbox').check()
+  await generate.click()
+  await expect(page.getByRole('link', { name: 'Download returned image' })).toBeVisible()
+  await page.getByRole('button', { name: 'Retry saving image' }).click()
+  await expect(page.getByRole('button', { name: 'Full concept' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByText('Puter AI concept', { exact: true })).toBeVisible()
+  await expect(page.getByRole('checkbox')).not.toBeChecked()
+  await page.getByRole('button', { name: 'Comparison slider' }).click()
+  await expect(page.getByRole('slider')).toBeVisible()
+  expect({ starts, saves, sdkLoads }).toEqual({ starts: 1, saves: 2, sdkLoads: 1 })
+  expect(await page.evaluate('window.fixtureEdits')).toBe(1)
+})

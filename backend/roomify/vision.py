@@ -8,10 +8,10 @@ MAX_PIXELS = 8_000_000
 MAX_SIDE = 4096
 
 
-def normalize_image(data: bytes) -> tuple[bytes, int, int]:
+def normalize_image(data: bytes, formats=("PNG", "JPEG")) -> tuple[bytes, int, int]:
     """Validate the raster and store a metadata-free PNG with white transparency."""
     with Image.open(BytesIO(data)) as source:
-        if source.format not in {"PNG", "JPEG"}:
+        if source.format not in formats:
             raise ValueError("Choose a PNG or JPEG image.")
         width, height = source.size
         if min(width, height) < 32 or max(width, height) > MAX_SIDE or width * height > MAX_PIXELS:

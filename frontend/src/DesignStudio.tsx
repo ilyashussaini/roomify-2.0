@@ -12,6 +12,7 @@ import {
   Sun,
   SwatchBook,
 } from 'lucide-react'
+import { PuterControls } from './PuterControls'
 import { ImageCompare } from './Compare'
 
 type Design = {
@@ -30,6 +31,7 @@ type Design = {
   created_at: number
 }
 type Library = {
+  puter?: boolean
   live: boolean
   styles: string[]
   lighting: string[]
@@ -49,9 +51,14 @@ function jobMessage(design: Design) {
 
 export function Comparison({ projectId, design }: { projectId: string; design: Design }) {
   const path = '/api/projects/' + projectId
-  const live = design.provider === 'openai'
+  const live = design.provider !== 'mock'
   const [view, setView] = useState<'concept' | 'slider' | 'pair'>(live ? 'concept' : 'slider')
-  const output = design.provider === 'mock' ? 'Mock preview' : 'AI concept'
+  const output =
+    design.provider === 'puter'
+      ? 'Puter AI concept'
+      : design.provider === 'mock'
+        ? 'Mock preview'
+        : 'AI concept'
   const before = { src: path + '/image', label: 'Source plan', alt: 'Uploaded floor plan' }
   const after = {
     src: path + '/designs/' + design.id + '/image',
@@ -110,7 +117,9 @@ export function Comparison({ projectId, design }: { projectId: string; design: D
               <small>
                 {output} · {design.lighting} · {design.floor_finish}
                 {live && ' · Conceptual geometry'}
-                {live && design.source_revision != null && ` · Plan revision ${design.source_revision} · ${design.quality} quality`}
+                {live &&
+                  design.source_revision != null &&
+                  ` · Plan revision ${design.source_revision} · ${design.quality} quality`}
               </small>
             </div>
           </>
@@ -131,7 +140,7 @@ export function DesignStudio({ projectId, initialDesign }: { projectId: string; 
   const [style, setStyle] = useState('Modern')
   const [lighting, setLighting] = useState('Daylight')
   const [floorFinish, setFloorFinish] = useState('Style palette')
-  const [live, setLive] = useState(false)
+  const [renderer, setRenderer] = useState('mock')
   const restoreDesign = useRef(initialDesign)
   const [chosen, setChosen] = useState(initialDesign ?? '')
   const [busy, setBusy] = useState(false)
@@ -172,7 +181,8 @@ export function DesignStudio({ projectId, initialDesign }: { projectId: string; 
     }
   }, [path, version])
 
-  const useOpenAI = live && library?.live === true
+  const useOpenAI = renderer === 'openai' && library?.live === true
+  const usePuter = renderer === 'puter' && library?.puter === true
 
   async function generate() {
     setBusy(true)
@@ -270,23 +280,38 @@ export function DesignStudio({ projectId, initialDesign }: { projectId: string; 
             <Layers2 />
             Renderer
           </span>
-          <select
-            value={useOpenAI ? 'openai' : 'mock'}
-            onChange={(e) => setLive(e.target.value === 'openai')}
-          >
+          <select value={renderer} onChange={(e) => setRenderer(e.target.value)}>
             <option value="mock">Local mock</option>
+            <option value="puter" disabled={!library?.puter}>
+              Puter AI{library?.puter ? '' : ' · setup required'}
+            </option>
             {library?.live && <option value="openai">Real AI · OpenAI (paid)</option>}
           </select>
         </label>
-        <p className="hint">
-          {useOpenAI
-            ? 'Sends your plan and saved room guidance to OpenAI and uses your API balance. AI concepts can change walls and dimensions.'
-            : 'Free schematic rendering of your floor plan.'}
-        </p>
-        <button className="primary generate" disabled={busy || !library || pending} onClick={generate}>
-          {pending ? <LoaderCircle className="spin" /> : <Play />}
-          {pending ? 'Generation in progress' : generateLabel}
-        </button>
+        {usePuter ? (
+          <PuterControls
+            path={path}
+            settings={{ style, lighting, floor_finish: floorFinish }}
+            pending={Boolean(pending)}
+            onStart={(id) => {
+              setChosen(id)
+              reload((n) => n + 1)
+            }}
+            refresh={() => reload((n) => n + 1)}
+          />
+        ) : (
+          <>
+            <p className="hint">
+              {useOpenAI
+                ? 'Sends your plan and saved room guidance to OpenAI and uses your API balance. AI concepts can change walls and dimensions.'
+                : 'Free schematic rendering of your floor plan.'}
+            </p>
+            <button className="primary generate" disabled={busy || !library || pending} onClick={generate}>
+              {pending ? <LoaderCircle className="spin" /> : <Play />}
+              {pending ? 'Generation in progress' : generateLabel}
+            </button>
+          </>
+        )}
         {design && (
           <button
             className="text-btn reuse"
@@ -323,8 +348,12 @@ export function DesignStudio({ projectId, initialDesign }: { projectId: string; 
                 <span>
                   <strong>{d.style}</strong>
                   <small>
-                    {d.provider === 'mock' ? 'Mock preview' : 'AI concept'} · {d.status} ·{' '}
-                    {new Date(d.created_at * 1000).toLocaleString()}
+                    {d.provider === 'puter'
+                      ? 'Puter AI concept'
+                      : d.provider === 'mock'
+                        ? 'Mock preview'
+                        : 'AI concept'}{' '}
+                    · {d.status} · {new Date(d.created_at * 1000).toLocaleString()}
                   </small>
                 </span>
                 {design?.id === d.id && <Check />}
