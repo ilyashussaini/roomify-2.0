@@ -24,3 +24,13 @@ test('pending and failed renders show status without requesting an absent image'
     assert.ok(!html.includes('/designs/design/image'))
   }
 })
+
+test('scheduled retry displays the reason without fetching an image', () => {
+  const html = renderToStaticMarkup(createElement(Comparison, {
+    projectId: 'plan', design: { id: 'design', style: 'Industrial', provider: 'openai',
+      status: 'queued', retry_at: 12345, error: 'Provider rate limit reached.' },
+  }))
+  assert.ok(html.includes('Retry scheduled'))
+  assert.ok(html.includes('Provider rate limit reached.'))
+  assert.ok(!html.includes('/designs/design/image'))
+})

@@ -1,7 +1,8 @@
+from datetime import datetime, timezone
 import os
 
 from sqlalchemy import JSON, ForeignKey, LargeBinary, String, create_engine
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
 from sqlalchemy.engine import URL
 
 
@@ -35,6 +36,22 @@ class Design(Base):
     started_at: Mapped[int | None]
     error: Mapped[str | None]
     image: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
+
+    run: Mapped["DesignRun | None"] = relationship(lazy="selectin")
+
+
+class DesignRun(Base):
+    """Optional for designs created before preferences and retry tracking."""
+    __tablename__ = "design_runs"
+
+    design_id: Mapped[str] = mapped_column(ForeignKey("designs.id"), primary_key=True)
+    lighting: Mapped[str] = mapped_column(default="Daylight")
+    floor_finish: Mapped[str] = mapped_column(default="Style palette")
+    attempts: Mapped[int] = mapped_column(default=0)
+    submitted_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc))
+    render_ms: Mapped[int | None]
+    retry_at: Mapped[int | None]
+    finished_at: Mapped[int | None]
 
 
 engine = create_engine(

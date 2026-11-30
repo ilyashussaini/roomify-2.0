@@ -1,7 +1,7 @@
 from contextlib import asynccontextmanager
 import os
 import time
-from typing import Literal
+from typing import Literal, get_args
 from uuid import uuid4
 
 from fastapi import FastAPI, File, Form, HTTPException, Response, UploadFile
@@ -10,8 +10,8 @@ from PIL import Image
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import select, update
 
-from .storage import Base, Design, Project, Session, engine
-from .render import STYLES
+from .storage import Base, Design, DesignRun, Project, Session, engine
+from .render import FloorFinish, Lighting, STYLES
 from .vision import normalize_image
 
 MAX_UPLOAD = 10 * 1024 * 1024
@@ -126,24 +126,34 @@ def save_rooms(project_id: str, edit: RoomEdit):
             raise HTTPException(409, "Project changed or detection is pending. Reopen it before saving.")
         return project_data(result)
 
+
 class DesignRequest(BaseModel):
     style: Literal["Modern", "Scandinavian", "Minimalist", "Industrial"]
     provider: Literal["mock", "openai"]
+    lighting: Lighting = "Daylight"
+    floor_finish: FloorFinish = "Style palette"
 
 
 def design_data(job):
-    return {key: getattr(job, key) for key in
-            ("id", "style", "provider", "model", "status", "created_at", "error")}
+    result = {key: getattr(job, key) for key in
+              ("id", "style", "provider", "model", "status", "created_at", "started_at", "error")}
+    run = job.run
+    return dict(result, lighting=run.lighting if run else "Daylight",
+                floor_finish=run.floor_finish if run else "Style palette",
+                attempts=run.attempts if run else 0, retry_at=run.retry_at if run else None,
+                finished_at=run.finished_at if run else None, render_ms=run.render_ms if run else None)
 
 
 @app.get("/api/projects/{project_id}/designs")
 def list_designs(project_id: str):
     with Session() as session:
         require_project(session, project_id)
-        jobs = session.scalars(select(Design).where(Design.project_id == project_id)
-                               .order_by(Design.created_at.desc(), Design.id.desc()))
+        jobs = session.scalars(select(Design).outerjoin(DesignRun).where(Design.project_id == project_id)
+                               .order_by(Design.created_at.desc(), DesignRun.submitted_at.desc().nulls_last(),
+                                         Design.id.desc()))
         return {"live": os.getenv("VISUALIZATION_PROVIDER") == "openai",
-                "styles": list(STYLES), "designs": [design_data(job) for job in jobs]}
+                "styles": list(STYLES), "lighting": get_args(Lighting), "floor_finishes": get_args(FloorFinish),
+                "designs": [design_data(job) for job in jobs]}
 
 
 @app.post("/api/projects/{project_id}/designs", status_code=202)
@@ -159,7 +169,8 @@ def queue_design(project_id: str, body: DesignRequest):
             raise HTTPException(409, "A design is already in progress.")
         job = Design(id=str(uuid4()), project_id=project_id, provider=body.provider,
                      style=body.style, created_at=int(time.time()),
-                     model=os.getenv("OPENAI_IMAGE_MODEL", "gpt-image-2") if body.provider == "openai" else "oblique-v1")
+                     model=os.getenv("OPENAI_IMAGE_MODEL", "gpt-image-2") if body.provider == "openai" else "oblique-v2")
+        job.run = DesignRun(lighting=body.lighting, floor_finish=body.floor_finish)
         session.add(job)
         session.flush()
         return design_data(job)

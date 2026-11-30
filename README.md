@@ -111,22 +111,49 @@ To try the detector in the editor, run `docker compose up -d` after building, th
 
 ## Design studio
 
-Open a saved project, choose Modern, Scandinavian, Minimalist, or Industrial, leave the renderer on **Local mock**, and select **Generate mock preview**. The local renderer extrudes dark strokes from the uploaded raster into a colored oblique view. The OpenAI renderer uses the normalized plan image as the reference for a furnished 3D-style concept. Room annotations remain separate from the reference image. AI output can deviate from the floor plan.
+Choose a style, lighting and floor finish, then generate a design. **Local mock** is the default. It projects the uploaded raster into a schematic oblique view and applies the chosen materials and lighting locally. **OpenAI** uses the normalized PNG as an image-edit reference for a furnished cutaway concept. Square, landscape and portrait plans request corresponding output frames. The style briefs distinguish Modern walnut and brushed metal, Scandinavian birch and textiles, Minimalist tonal finishes, and Industrial steel, leather and brick.
 
-The comparison shows the source and result side by side on desktop and stacked on mobile. Generate a second style, switch between entries under **Saved designs**, refresh, and reopen the project. PostgreSQL stores each output PNG with its project, timestamp, style, provider, model and job status. Existing databases get the new designs table at API startup.
+The prompt asks the model to follow the footprint, relative room sizes, doors, windows and circulation. Compare the result with the original drawing before using it. Furnishings, proportions, openings and boundaries can differ. The source raster remains the reference even after a user edits a room overlay.
+
+**Regenerate** creates a separate history entry using the current controls. Select an earlier entry in **Saved designs** to compare its image with the plan. **Reuse design settings** copies that entry's style, lighting and floor finish into the controls. The selected renderer stays visible, including the cost notice for OpenAI.
 
 ### Enable live generation
 
-Set `VISUALIZATION_PROVIDER=openai` in your private root `.env`, supply a billed, image-enabled `OPENAI_API_KEY`, and choose an accessible `OPENAI_IMAGE_MODEL` (default `gpt-image-2`). Run `docker compose up -d --build` to apply the configuration. Select **OpenAI** and **Generate with OpenAI** in the studio. Only the worker container receives the key. Each live request uploads the plan to OpenAI and can incur a charge. [OpenAI image edits API](https://developers.openai.com/api/reference/resources/images/methods/edit)
+Set `VISUALIZATION_PROVIDER=openai` in the private root `.env`, supply an image-enabled `OPENAI_API_KEY` and choose an accessible `OPENAI_IMAGE_MODEL` (default `gpt-image-2`). Apply the configuration with `docker compose up -d --build`. Select **OpenAI** in the studio to submit a live request. Only the worker container receives the key. Each accepted request can incur a charge. Keep deployments behind access control while using the shared project library. [OpenAI image edits API](https://developers.openai.com/api/reference/resources/images/methods/edit)
 
-The API permits one active design per project. A worker commits the running state before contacting the provider and saves the result in a separate transaction. Interrupted jobs older than 15 minutes are marked failed during worker polling. Submitting another live job requires a new action. Use `docker compose logs worker api` when investigating a failure.
+### Job lifecycle and storage
+
+- The API locks the project during enqueue and returns HTTP 202. PostgreSQL row locks allow workers to claim different jobs. A running claim commits before the provider call, and a completed image and its terminal status commit together.
+- A failed connection or a temporary HTTP 429 can schedule one durable retry. The worker honors numeric `Retry-After` delays up to 60 seconds. Quota exhaustion, longer waits, invalid credentials and rejected inputs surface an actionable error. Read/write failures, ambiguous server failures and the four-minute total HTTP deadline end the job. Review provider usage before manually regenerating an ambiguous live request.
+- Worker polling recovers running claims older than 15 minutes. An interrupted local render can run a second time. An interrupted live claim is marked failed because the provider may have accepted it. Attempt numbers prevent a late result from replacing a newer outcome.
+- The additive `design_runs` table records preferences, attempt count, retry time, completion time and the latest render duration. Startup creates it alongside existing projects and designs. Historical PNGs and edited rooms retain their original records. Older designs display Daylight and Style palette as reusable defaults.
+
+### Generation and API benchmark
+
+One cloud Docker deployment ran a production Nginx frontend, FastAPI, PostgreSQL 16 and a single worker. The client sent real HTTP requests over loopback. It uploaded the 1024 × 704 gallery plan, waited for detection, then generated one warm-up and 24 sequential **mock** jobs across all four styles with warm evening lighting and oak floors. All 24 completed. The history grew throughout the run.
+
+| Operation | Samples | Median | p95 |
+|---|---:|---:|---:|
+| Submit design (HTTP 202) | 24 | 11.27 ms | 16.27 ms |
+| Worker render | 24 | 145.50 ms | 231.00 ms |
+| Submit to observed ready | 24 | 1166.60 ms | 1343.02 ms |
+| Read design history | 436 | 14.83 ms | 26.83 ms |
+| Download saved PNG | 24 | 9.65 ms | 13.54 ms |
+
+Worker render time measures the renderer call. Submit-to-ready also includes HTTP, the worker's idle polling interval (up to one second), commits and the client's 50 ms polling interval. p95 uses nearest rank. These measurements characterize one local deployment under sequential load. Live OpenAI latency, cost, image quality and layout fidelity remain unmeasured.
+
+To reproduce, start a disposable deployment with a worker. From `backend/`, run the following command. It creates one project and saves the generated history in that deployment.
+
+```sh
+python -m benchmarks.design_jobs --base-url http://localhost:8080 --jobs 24
+```
 
 ### Local Docker verification
 
 1. Copy `.env.example` to `.env` (PowerShell: `Copy-Item .env.example .env`). Set the database password as described above. Leave mock mode enabled and the provider key empty.
 2. Run `docker compose up -d --build` and `docker compose ps`. Open [the editor](http://localhost:8080), load the sample, save a room edit, and generate two styles. Use **Saved designs** to compare them.
 3. Run `docker compose down`, then `docker compose up -d`. Reopen the project and confirm the room edit and both design images persisted.
-4. Run the test and build commands below from the repository root. Backend tests use disposable SQLite files by default. CI also exercises the original API lifecycle against PostgreSQL.
+4. Run the test and build commands below from the repository root. Backend tests use disposable SQLite files by default. CI exercises the API lifecycle, visualization jobs and concurrent claims against disposable PostgreSQL.
 
 ```sh
 docker build --target test -t roomify-backend-tests ./backend

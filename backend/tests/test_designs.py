@@ -1,23 +1,28 @@
+import asyncio
 from base64 import b64encode
+import os
+import time
 from io import BytesIO
 
 import httpx
 import pytest
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 from PIL import Image
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from roomify import main, render
-from roomify.storage import Base, Project
+from roomify.storage import Base, Design, Project
 
 
 @pytest.fixture
 def store(tmp_path, monkeypatch):
-    engine = create_engine(f"sqlite:///{tmp_path / 'designs.db'}")
+    engine = create_engine(os.getenv("TEST_DATABASE_URL", f"sqlite:///{tmp_path / 'designs.db'}"))
     Base.metadata.create_all(engine)
     sessions = sessionmaker(engine, expire_on_commit=False)
     monkeypatch.setattr(main, "Session", sessions)
+    monkeypatch.setattr(main, "engine", engine)
     monkeypatch.delenv("VISUALIZATION_PROVIDER", raising=False)
     data = BytesIO()
     image = Image.new("RGB", (128, 96), "white")
@@ -26,6 +31,7 @@ def store(tmp_path, monkeypatch):
     with sessions.begin() as session:
         session.add(Project(id="p", name="Plan", width=128, height=96, image=data.getvalue()))
     yield sessions
+    Base.metadata.drop_all(engine)
     engine.dispose()
 
 
@@ -62,14 +68,209 @@ def test_live_opt_in_and_missing_key(store, monkeypatch):
     assert "OPENAI_API_KEY" in job["error"]
 
 
-def test_provider_contract(store, monkeypatch):
+@pytest.fixture
+def provider(monkeypatch):
+    """All provider calls in these tests use an in-memory HTTP transport."""
+    client_class = httpx.AsyncClient
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture-only")
+    monkeypatch.setenv("VISUALIZATION_PROVIDER", "openai")
+
+    def install(handler):
+        transport = httpx.MockTransport(handler)
+        monkeypatch.setattr(render.httpx, "AsyncClient",
+                            lambda **opts: client_class(transport=transport, **opts))
+    return install
+
+
+def live_job():
+    return main.queue_design("p", main.DesignRequest(provider="openai", style="Industrial",
+                             lighting="Warm evening", floor_finish="Natural oak"))
+
+
+@pytest.mark.parametrize("style", render.STYLES)
+def test_provider_contract(store, provider, style):
     source = main.get_image("p").body
-    monkeypatch.setenv("OPENAI_API_KEY", "fixture")
-    def respond(url, *, headers, files, data, timeout):
-        assert url.endswith("/images/edits")
-        assert files["image"][1] == source
-        assert "Industrial" in data["prompt"]
-        return httpx.Response(200, request=httpx.Request("POST", url),
-                              json={"data": [{"b64_json": b64encode(source).decode()}]})
-    monkeypatch.setattr(render.httpx, "post", respond)
-    assert render.generate(source, "Industrial", "openai", "image-model") == source
+
+    def respond(request):
+        assert str(request.url) == "https://api.openai.com/v1/images/edits"
+        assert request.headers["Authorization"] == "Bearer fixture-only"
+        for item in (source, b'filename="floor-plan.png"', b"1536x1024", b"image-model",
+                     render.STYLE_BRIEFS[style].encode(), b"room sizes", b"Warm evening", b"natural oak"):
+            assert item in request.content
+        return httpx.Response(200, json={"data": [{"b64_json": b64encode(source).decode()}]})
+
+    provider(respond)
+    assert render.generate(source, style, "openai", "image-model", "Warm evening", "Natural oak") == source
+
+
+@pytest.mark.parametrize("failure, expected", [
+    (httpx.ReadTimeout("secret text"), "timed out"),
+    (httpx.WriteError("secret text"), "interrupted"),
+    (httpx.Response(403, text="secret text"), "access denied"),
+    (httpx.Response(500, text="secret text"), "HTTP 500"),
+    (httpx.Response(429, json={"error": {"code": "insufficient_quota"}}), "quota"),
+    (httpx.Response(429, headers={"Retry-After": "120"}), "Wait"),
+    (httpx.Response(200, json={"data": [{"b64_json": "AAAA"}]}), "unreadable"),
+])
+def test_failed_requests_are_safe_and_terminal(store, provider, failure, expected):
+    def respond(request):
+        if isinstance(failure, Exception):
+            raise failure
+        return failure
+    provider(respond)
+    live_job()
+    assert render.process_design(store)
+    job, = main.list_designs("p")["designs"]
+    assert job["status"] == "failed" and job["attempts"] == 1 and job["finished_at"]
+    assert expected in job["error"] and "secret text" not in job["error"]
+    assert not render.process_design(store)
+
+
+def test_wall_clock_deadline(store, provider, monkeypatch):
+    async def slow(request):
+        await asyncio.sleep(10)
+    provider(slow)
+    monkeypatch.setattr(render, "PROVIDER_DEADLINE", 0.02)
+    live_job()
+    assert render.process_design(store)
+    job, = main.list_designs("p")["designs"]
+    assert job["status"] == "failed" and "timed out" in job["error"]
+    assert not render.process_design(store)
+
+
+def test_rate_limit_retry_survives_new_session(store, provider):
+    source = main.get_image("p").body
+    responses = iter([httpx.Response(429, headers={"Retry-After": "30"}),
+                      httpx.Response(200, json={"data": [{"b64_json": b64encode(source).decode()}]})])
+    provider(lambda request: next(responses))
+    queued = live_job()
+    assert render.process_design(store)
+    pending, = main.list_designs("p")["designs"]
+    assert pending["status"] == "queued" and pending["retry_at"] >= int(time.time()) + 28
+    assert not render.process_design(store)
+    with store.begin() as session:
+        session.get(Design, queued["id"]).run.retry_at = 1
+    assert render.process_design(store)
+    done, = main.list_designs("p")["designs"]
+    assert (done["status"], done["attempts"], done["error"], done["retry_at"]) == ("ready", 2, None, None)
+    assert main.design_image("p", done["id"]).body == source
+
+
+def test_connect_failure_exhausts_retry_budget(store, provider):
+    def refuse(request):
+        raise httpx.ConnectTimeout("fixture")
+    provider(refuse)
+    job = live_job()
+    assert render.process_design(store)
+    with store.begin() as session:
+        session.get(Design, job["id"]).run.retry_at = 0
+    assert render.process_design(store)
+    done, = main.list_designs("p")["designs"]
+    assert done["attempts"] == 2 and "Retry limit" in done["error"]
+    assert not render.process_design(store)
+
+
+@pytest.mark.parametrize("provider_name, expected", [("mock", "ready"), ("openai", "failed")])
+def test_interrupted_legacy_job_recovery(store, provider_name, expected):
+    with store.begin() as session:
+        session.add(Design(id="old", project_id="p", style="Modern", provider=provider_name,
+                           model="old-model", status="running", started_at=1, created_at=1))
+    assert render.process_design(store)
+    job, = main.list_designs("p")["designs"]
+    assert job["status"] == expected and job["finished_at"]
+    assert job["attempts"] == (2 if provider_name == "mock" else 1)
+    assert job["floor_finish"] == "Style palette"
+
+
+def test_late_worker_cannot_overwrite_recovered_mock(store, monkeypatch):
+    job = main.queue_design("p", main.DesignRequest(style="Modern", provider="mock"))
+    def interrupted(*args):
+        with store.begin() as session:
+            session.get(Design, job["id"]).started_at = 1
+        monkeypatch.setattr(render, "generate", lambda *args: b"replacement")
+        assert render.process_design(store)
+        return b"late"
+    monkeypatch.setattr(render, "generate", interrupted)
+    assert render.process_design(store)
+    assert main.design_image("p", job["id"]).body == b"replacement"
+
+
+def test_preferences_regeneration_and_legacy_image_persist(store):
+    path = "/api/projects/p/designs"
+    old = main.get_image("p").body
+    with store.begin() as session:
+        session.add(Design(id="legacy", project_id="p", style="Modern", provider="mock",
+                           model="oblique-v1", status="ready", image=old, created_at=1))
+    with TestClient(main.app) as client:
+        defaults = {"style": "Modern", "provider": "mock"}
+        assert client.post(path, json={**defaults, "lighting": "unknown"}).status_code == 422
+        images = []
+        for options in ({}, {"floor_finish": "Limestone"}, {"lighting": "Overcast"}):
+            reply = client.post(path, json={**defaults, **options})
+            assert reply.status_code == 202
+            job = reply.json()
+            assert all(job[k] == v for k, v in options.items())
+            assert render.process_design(store)
+            images.append(client.get(f"{path}/{job['id']}/image").content)
+        assert len(set(images)) == 3
+    with TestClient(main.app) as reopened:
+        jobs = reopened.get(path).json()["designs"]
+        assert len(jobs) == 4 and all(job["status"] == "ready" for job in jobs)
+        assert reopened.get(path + "/legacy/image").content == old
+        assert any(j["lighting"] == "Overcast" for j in jobs)
+        assert any(j["floor_finish"] == "Limestone" for j in jobs)
+
+
+def test_provider_response_size_limit(store, provider, monkeypatch):
+    monkeypatch.setattr(render, "MAX_RESPONSE_BYTES", 256)
+    provider(lambda request: httpx.Response(200, content=b"x" * 257))
+    live_job()
+    render.process_design(store)
+    job, = main.list_designs("p")["designs"]
+    assert job["status"] == "failed" and "too large" in job["error"]
+
+
+def test_live_disabled_after_enqueue(store, provider, monkeypatch):
+    def unexpected(request):
+        pytest.fail("Provider was contacted after disabling live generation")
+    provider(unexpected)
+    live_job()
+    monkeypatch.setenv("VISUALIZATION_PROVIDER", "mock")
+    render.process_design(store)
+    job, = main.list_designs("p")["designs"]
+    assert job["status"] == "failed" and "disabled" in job["error"]
+
+
+@pytest.mark.skipif(not os.getenv("TEST_DATABASE_URL"), reason="requires PostgreSQL row locks")
+def test_concurrent_postgres_submissions_and_claims(store, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, Event
+
+    together = Barrier(2)
+    def submit():
+        together.wait(timeout=10)
+        try:
+            main.queue_design("p", main.DesignRequest(style="Modern", provider="mock"))
+            return 202
+        except HTTPException as exc:
+            return exc.status_code
+
+    rendering, release = Event(), Event()
+    def pause(*args):
+        rendering.set()
+        assert release.wait(timeout=10)
+        return args[0]
+
+    monkeypatch.setattr(render, "generate", pause)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = pool.submit(submit), pool.submit(submit)
+        assert sorted([first.result(), second.result()]) == [202, 409]
+        claimed = pool.submit(render.process_design, store)
+        try:
+            assert rendering.wait(timeout=10)
+            assert not render.process_design(store)
+        finally:
+            release.set()
+        assert claimed.result()
+    job, = main.list_designs("p")["designs"]
+    assert job["status"] == "ready" and job["attempts"] == 1
