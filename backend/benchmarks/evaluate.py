@@ -2,6 +2,7 @@
 import argparse
 from collections import defaultdict
 from io import BytesIO
+from itertools import chain
 import json
 from pathlib import Path
 
@@ -10,6 +11,8 @@ from PIL import Image
 from roomify.vision import detect_rooms
 from .baseline import detect_rooms as baseline
 from .dataset import cases
+from .challenge import challenge_cases, real_cases
+from .milestone3 import detect_rooms as milestone3
 
 
 def iou(a, b):
@@ -43,24 +46,25 @@ def main():
     if args.export:
         args.export.mkdir(parents=True, exist_ok=True)
     totals = defaultdict(lambda: [0, 0, 0, 0.0])
-    for case in cases():
+    for case in chain(cases(), challenge_cases(), real_cases()):
         with Image.open(BytesIO(case.png)) as image:
             w, h = image.size
         if args.export:
             (args.export / (case.name + ".png")).write_bytes(case.png)
             (args.export / (case.name + ".json")).write_text(json.dumps(
                 {"level": case.level, "size": [w, h], "boxes_xyxy": case.boxes}, indent=2))
-        for name, detector in (("original", baseline), ("improved", detect_rooms)):
+        for name, detector in (("original", baseline), ("M3", milestone3), ("M4", detect_rooms)):
             predictions = [(r["x"] * w, r["y"] * h, (r["x"] + r["width"]) * w,
                             (r["y"] + r["height"]) * h) for r in detector(case.png)]
             counts = match(predictions, case.boxes, args.threshold)
-            for level in (case.level, "all"):
+            source = "real" if case.level.startswith("real-") else "synthetic"
+            for level in (case.level, source):
                 key = (level, name)
                 totals[key] = [a + b for a, b in zip(totals[key], counts)]
     print(f"IoU threshold = {args.threshold:g}")
-    print("level   detector   TP  FP  FN  precision recall     F1 mean_IoU")
-    for (level, name), (tp, fp, fn, total) in totals.items():
-        print(f"{level:7} {name:8} {tp:4} {fp:3} {fn:3} {tp/max(1,tp+fp):10.4f} "
+    print("split        detector   TP  FP  FN  precision recall     F1 mean_IoU")
+    for (level, name), (tp, fp, fn, total) in sorted(totals.items()):
+        print(f"{level:12} {name:8} {tp:4} {fp:3} {fn:3} {tp/max(1,tp+fp):10.4f} "
               f"{tp/max(1,tp+fn):6.4f} {2*tp/max(1,2*tp+fp+fn):6.4f} {total/max(1,tp):8.4f}")
 
 

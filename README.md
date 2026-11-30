@@ -26,7 +26,7 @@ flowchart LR
 
 - The API validates uploads, strips metadata, flattens transparency, and stores a normalized PNG plus the project record. It accepts PNG and JPEG up to 10 MiB, 4096 px per side, and 8 megapixels.
 - The worker claims a queued record using PostgreSQL row locks with `SKIP LOCKED`. The claim and result commit together. A worker crash leaves the project queued. A detector exception marks it failed and the editor still supports manual entry.
-- The detection worker thresholds the raster and looks for long horizontal and vertical strokes. It repairs short gaps along each wall direction, restores connected corner and diagonal strokes, and finds enclosed regions. It returns normalized rectangular bounds to the editor. Detection runs when a project is queued, so reopening an existing project preserves its saved edits.
+- The OpenCV worker estimates wall thickness, repairs supported breaks, and scores enclosed regions against the original wall ink. The editor receives normalized rectangles in reading order. Detection runs on queued projects. Reopening a project reads its saved room edits and design history.
 - The editor polls while detection is queued. A revision check rejects stale saves. Multiple open projects persist independently.
 
 ## Test and build
@@ -43,6 +43,7 @@ The backend tests default to temporary SQLite databases. Set `TEST_DATABASE_URL`
 cd frontend
 pnpm install --frozen-lockfile
 pnpm run build
+pnpm test
 ```
 
 Use Node.js 24 and pnpm 11.25.0 for the standalone frontend build.
@@ -51,33 +52,45 @@ Use Node.js 24 and pnpm 11.25.0 for the standalone frontend build.
 
 1. **Private demo.** Deploy the frontend, API, and continuously running worker with a managed PostgreSQL instance on a private network. Configure TLS, inject the database URL through the host secret manager, enable backups, set ingress upload limits, and monitor failed and long-queued projects. Put the demo behind access control or use synthetic data only within a private deployment. The local MVP has a shared project library and no user authentication.
 2. **Multi-user release.** Add authentication and project ownership, Alembic migrations, object storage with private image access, deletion and retention controls, and browser tests covering upload, drawing, saving, and reopening. Add worker timeouts and operational retry controls.
-3. **Validate on scans.** Collect permissioned, independently annotated real plans and evaluate them as a held-out set, including rotated walls, door arcs and furniture.
+3. **Validate on scans.** Expand the archival benchmark with permissioned modern scans and independently reviewed annotations, including rotated walls and furnished open-plan spaces.
 
 ## Room detection benchmark
 
-The original detector from commit `6091b97` is frozen in `backend/benchmarks/baseline.py`. Its fixed 5 × 5 close leaves typical door gaps open. A room can then join its neighbor or the exterior. Its 55% minimum filled-box fraction also rejects some L-shaped interiors.
+### Milestone 4 results
 
-The new detector derives its line support length (5.5%) and maximum closing span (8.5%) from the shorter image dimension, rounded to odd pixel lengths with minima of 9 and 5 pixels. A directional opening selects long strokes. A directional close bridges aligned fragments. Original ink components touching those strokes restore their wall thickness and angled corners. Disconnected short text strokes drop out. Four-connected flood regions touching the image edge are exterior. Filters exclude very small or thin regions and require at least 30% occupancy of the enclosing box. The room list remains useful for selecting overlapping bounds on concave plans.
+All detectors received identical PNGs. At box IoU ≥ 0.50 the Milestone 4 detector found 21 of 31 labeled rooms on four archival floor images. False positives fell from 43 to 5 compared with Milestone 3. The 20 legacy synthetic images and three newly drafted synthetic layouts form a separate evaluation.
+
+| Images | Detector | TP | FP | FN | Precision | Recall | F1 | Matched mean IoU |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Synthetic (23) | Milestone 3 | 55 | 14 | 20 | 0.7971 | 0.7333 | 0.7639 | 0.9822 |
+| Synthetic (23) | Milestone 4 | 75 | 0 | 0 | 1.0000 | 1.0000 | 1.0000 | 0.9997 |
+| Real (4) | Milestone 3 | 14 | 43 | 17 | 0.2456 | 0.4516 | 0.3182 | 0.8827 |
+| Real (4) | Milestone 4 | 21 | 5 | 10 | 0.8077 | 0.6774 | 0.7368 | 0.9248 |
+
+The unchanged Milestone 3 detector is frozen from `46b01b9`. The evaluator also runs the original detector from `6091b97`. On the five legacy stress images, Milestone 4 recovered all 17 rooms across 45 px openings, compared with zero for Milestone 3. On the three new furnished layouts the counts improved from 4 matches and 11 false positives to 7 matches and zero false positives.
+
+**Real-image splits.** The three Northwood and Marple images (20 labels) informed development. The Fenton House plan (11 labels) was annotated and scored after freezing the detector. It is a single drawing from a second publication. At the stricter IoU threshold of 0.75, Milestone 4 matched 19/31 across all four images, with 7 false positives, F1 0.6667 and matched mean IoU 0.9567.
+
+| Real subset at IoU ≥ 0.50 | Detector | TP | FP | FN | Precision | Recall | F1 | Matched mean IoU |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Development (3) | Milestone 3 | 9 | 40 | 11 | 0.1837 | 0.4500 | 0.2609 | 0.8880 |
+| Development (3) | Milestone 4 | 11 | 2 | 9 | 0.8462 | 0.5500 | 0.6667 | 0.8914 |
+| Fenton (1) | Milestone 3 | 5 | 3 | 6 | 0.6250 | 0.4545 | 0.5263 | 0.8732 |
+| Fenton (1) | Milestone 4 | 10 | 3 | 1 | 0.7692 | 0.9091 | 0.8333 | 0.9614 |
 
 ### Dataset and scoring
 
-Dataset v1 generates 20 original PNGs from five layouts: a duplex, an offset wing, a gallery corridor, an L-shaped alcove and a clipped-corner studio. Each layout has four variants, for 68 labeled room instances across the set. Geometry is specified in a 512 × 352 frame. Before adding openings and labels, the generator rasterizes each room polygon and computes its interior bounding box excluding ideal wall ink. Exported JSON uses half-open pixel coordinates `[left, top, right, bottom]`. All artwork and annotations are generated from the repository source under its MIT license.
+- **Legacy synthetic.** Five polygon layouts each have clean, labeled, noisy/enlarged and wide-opening variants. Their 68 interior boxes come from the closed-wall geometry before doors or lettering are added.
+- **New synthetic.** A furnished flat, an L-shaped workshop/studio and an open café use independently specified wall runs and interior boxes. They include windows, door leaves and arcs, a counter attached to a wall, closed furniture outlines and partitions of different thicknesses.
+- **Archival drawings.** Four floor images depict three houses. Labels are hand-estimated half-open pixel boxes around room interiors, including circulation spaces and enclosed service compartments. Continuous landings and stairs share a box. Furniture, roof space, the void over the hall and outdoor balconies are excluded. The Marple sheet is split into one image per floor. The drawings and named boxes ship with the benchmark. [Images and annotations](backend/benchmarks/real/) · [Sources, rights and crop details](THIRD_PARTY_NOTICES.md#archival-floor-plans)
+- **Scoring.** Within each image, prediction/label pairs are sorted by decreasing box IoU, with ties resolved by prediction and label index. Each box can participate in one accepted match. Precision, recall and F1 use pooled TP, FP and FN. Mean IoU includes only matched pairs. A missed room contributes to FN. A merged box can match at most one label. Box IoU measures the rectangle shown in the editor.
 
-| Level | Wall width | Door gap | Other changes |
-|---|---:|---:|---|
-| Easy | 3 px | Closed | Clean raster |
-| Medium | 5 px | 17 px | Room labels |
-| Hard | 11 px | 25 px | Labels, paper gradient, seeded noise, then 2× enlargement |
-| Stress | 7 px | 45 px | Labels, paper gradient and seeded noise |
+### Detector decisions and limitations
 
-For each image both detectors receive identical PNG bytes. The evaluator sorts prediction/label pairs by decreasing box IoU, breaking ties by prediction then label index. Each pair with IoU ≥ 0.50 counts as one true positive if both boxes are still unmatched. Leftover predictions and labels count as false positives and false negatives. Precision, recall and F1 pool counts across images. Mean IoU averages only accepted pairs. The script reports zero for an empty denominator.
-
-| Detector | TP | FP | FN | Precision | Recall | F1 | Matched mean IoU |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Original | 16 | 9 | 52 | 0.6400 | 0.2353 | 0.3441 | 1.0000 |
-| Improved | 51 | 3 | 17 | 0.9444 | 0.7500 | 0.8361 | 1.0000 |
-
-The improved detector matched all 17 interiors in each of the easy, medium and hard groups. Both detectors missed all 17 stress-group rooms. Their wide openings exceed the repair span. A perfect IoU on accepted boxes reflects idealized synthetic room bounds and excludes missed rooms. These variants reuse the same five geometries and measure regression behavior. Accuracy on independent real drawings is unknown. Wide openings, diagonal door gaps, severe shadows and furniture with long connected strokes can still produce missing or spurious rooms. Axis-aligned rectangles also include extra floor area around concave or angled boundaries. Use the room inspector to correct the candidates.
+1. **Separate structural ink from lighter detail.** Estimate stroke weight on long horizontal and vertical runs. Retain thick connected corners, aligned window lines and slender links anchored near both ends. This discards many text and furniture outlines. A thin partition sharing a drawing with bold exterior walls can disappear. Detection downsamples inputs above two megapixels to bound working memory. The thickness filter uses the estimated kernel width directly, with complementary erosion and dilation anchors for even widths. This preserves two-pixel wall evidence when resampling a uniform stroke produces a mix of two- and three-pixel runs. The stored image stays at upload resolution.
+2. **Repair gaps along walls.** Short repairs span about 8.5% of the shorter image side. A short jamb near a long wall can complete a corner doorway if it projects beyond a crossing stroke. Wider repairs, up to about 16%, require aligned flanks of about 7% on a wall network with a T or cross junction. These checks preserve narrow corridors and leave an isolated outline with a large exterior break open. Aligned open-plan spaces can still be divided, and unsupported or diagonal door gaps can leave rooms joined.
+3. **Filter and suppress candidates.** Four-connected interiors must clear the edge, area, minimum width, aspect ratio (18:1) and box occupancy (25%) filters. At least 10% of the boundary facing each cardinal direction must touch measured structural ink. This permits concave interiors while rejecting regions enclosed largely by inferred lines. A closed island surrounded on all four sides by another candidate usually represents furniture. Near-identical boxes (IoU > 0.88) favor the larger floor area. Adjacent rooms can retain overlapping boxes around concave boundaries. Small closets or genuinely nested rooms are vulnerable to suppression.
+4. **Keep suggestions editable.** Axis-aligned boxes extend beyond angled and irregular interiors. Dark hatching, off-axis drawings, faint scans and open-plan boundaries remain difficult. The archival set contains four historical drawings and has a single set of manual labels. Accuracy on modern CAD exports, phone photos and other drawing conventions still needs measurement. The inspector and drawing tools can correct or replace suggestions.
 
 ### Reproduce locally
 

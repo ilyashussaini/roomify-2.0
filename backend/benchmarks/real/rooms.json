@@ -1,0 +1,41 @@
+{
+  "northwood-first": {
+    "bedroom 4": [51, 82, 217, 250],
+    "bathroom": [227, 82, 390, 166],
+    "wc": [395, 83, 435, 165],
+    "bedroom 3": [440, 82, 557, 258],
+    "landing and staircase": [89, 166, 437, 375],
+    "bedroom 2": [76, 341, 303, 533],
+    "bedroom 1": [311, 280, 575, 532]
+  },
+  "marple-first": {
+    "northwest bedroom": [69, 38, 314, 210],
+    "southwest bedroom": [69, 224, 240, 388],
+    "bathroom": [250, 225, 338, 407],
+    "lavatory": [342, 324, 404, 407],
+    "wc": [405, 325, 450, 406],
+    "bedroom landing and stair": [202, 98, 388, 249],
+    "organ gallery and landing": [349, 37, 646, 319]
+  },
+  "marple-ground": {
+    "pantry": [72, 33, 196, 95],
+    "scullery": [71, 108, 195, 210],
+    "kitchen": [205, 33, 391, 211],
+    "dining room": [70, 222, 241, 384],
+    "vestibule": [249, 222, 343, 363],
+    "hall": [350, 34, 647, 385]
+  },
+  "fenton-ground": {
+    "cupboard": [56, 50, 112, 100],
+    "pantry": [117, 50, 216, 99],
+    "dining room": [54, 93, 215, 282],
+    "sitting room": [295, 51, 453, 209],
+    "north closet": [349, 52, 452, 101],
+    "hall and staircases": [221, 51, 453, 415],
+    "study": [54, 291, 214, 413],
+    "boudoir": [294, 291, 452, 414],
+    "alcove": [54, 417, 158, 469],
+    "vestibule": [168, 420, 337, 478],
+    "south closet": [343, 418, 452, 467]
+  }
+}
