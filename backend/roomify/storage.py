@@ -37,7 +37,18 @@ class Design(Base):
     error: Mapped[str | None]
     image: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
 
+    brief: Mapped["DesignBrief | None"] = relationship(lazy="selectin")
     run: Mapped["DesignRun | None"] = relationship(lazy="selectin")
+
+
+class DesignBrief(Base):
+    """Immutable submission-time guidance for new live edits; older jobs have no row."""
+    __tablename__ = "design_briefs"
+
+    design_id: Mapped[str] = mapped_column(ForeignKey("designs.id"), primary_key=True)
+    revision: Mapped[int]
+    prompt: Mapped[str] = mapped_column(deferred=True)
+    quality: Mapped[str]
 
 
 class DesignRun(Base):

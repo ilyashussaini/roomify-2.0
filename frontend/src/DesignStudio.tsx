@@ -19,6 +19,8 @@ type Design = {
   style: string
   provider: string
   model: string
+  source_revision?: number | null
+  quality?: string | null
   lighting: string
   floor_finish: string
   attempts: number
@@ -47,34 +49,52 @@ function jobMessage(design: Design) {
 
 export function Comparison({ projectId, design }: { projectId: string; design: Design }) {
   const path = '/api/projects/' + projectId
-  const [pair, setPair] = useState(false)
+  const live = design.provider === 'openai'
+  const [view, setView] = useState<'concept' | 'slider' | 'pair'>(live ? 'concept' : 'slider')
   const output = design.provider === 'mock' ? 'Mock preview' : 'AI concept'
   const before = { src: path + '/image', label: 'Source plan', alt: 'Uploaded floor plan' }
+  const after = {
+    src: path + '/designs/' + design.id + '/image',
+    label: output,
+    alt: design.style + ' architectural visualization',
+  }
   return (
     <section className="preview-panel">
       <header className="panel-head">
-        <h2>Design comparison</h2>
+        <h2>{live && view === 'concept' ? 'Architectural concept' : 'Design comparison'}</h2>
         {design.status === 'ready' && (
           <div className="segmented">
-            <button aria-label="Comparison slider" aria-pressed={!pair} onClick={() => setPair(false)}>
+            {live && (
+              <button
+                aria-label="Full concept"
+                aria-pressed={view === 'concept'}
+                onClick={() => setView('concept')}
+              >
+                <ImageIcon />
+              </button>
+            )}
+            <button
+              aria-label="Comparison slider"
+              aria-pressed={view === 'slider'}
+              onClick={() => setView('slider')}
+            >
               <SlidersHorizontal />
             </button>
-            <button aria-label="Side by side" aria-pressed={pair} onClick={() => setPair(true)}>
+            <button aria-label="Side by side" aria-pressed={view === 'pair'} onClick={() => setView('pair')}>
               <Columns2 />
             </button>
           </div>
         )}
       </header>
       {design.status === 'ready' ? (
-        <ImageCompare
-          before={before}
-          after={{
-            src: path + '/designs/' + design.id + '/image',
-            label: output,
-            alt: design.style + ' architectural visualization',
-          }}
-          sideBySide={pair}
-        />
+        view === 'concept' ? (
+          <div className="source-stage">
+            <img src={after.src} alt={after.alt} />
+            <span className="image-label left">{output}</span>
+          </div>
+        ) : (
+          <ImageCompare before={before} after={after} sideBySide={view === 'pair'} />
+        )
       ) : (
         <div className="source-stage">
           <img src={before.src} alt={before.alt} />
@@ -89,6 +109,8 @@ export function Comparison({ projectId, design }: { projectId: string; design: D
               <strong>{design.style} study</strong>
               <small>
                 {output} · {design.lighting} · {design.floor_finish}
+                {live && ' · Conceptual geometry'}
+                {live && design.source_revision != null && ` · Plan revision ${design.source_revision} · ${design.quality} quality`}
               </small>
             </div>
           </>
@@ -182,7 +204,7 @@ export function DesignStudio({ projectId, initialDesign }: { projectId: string; 
   return (
     <section className="studio-layout" aria-label="Architectural visualization">
       {design ? (
-        <Comparison projectId={projectId} design={design} />
+        <Comparison key={design.id} projectId={projectId} design={design} />
       ) : (
         <section className="preview-panel">
           <header className="panel-head">
@@ -253,12 +275,12 @@ export function DesignStudio({ projectId, initialDesign }: { projectId: string; 
             onChange={(e) => setLive(e.target.value === 'openai')}
           >
             <option value="mock">Local mock</option>
-            {library?.live && <option value="openai">OpenAI</option>}
+            {library?.live && <option value="openai">Real AI · OpenAI (paid)</option>}
           </select>
         </label>
         <p className="hint">
           {useOpenAI
-            ? 'This sends your plan to OpenAI and uses your API balance. Geometry can vary.'
+            ? 'Sends your plan and saved room guidance to OpenAI and uses your API balance. AI concepts can change walls and dimensions.'
             : 'Free schematic rendering of your floor plan.'}
         </p>
         <button className="primary generate" disabled={busy || !library || pending} onClick={generate}>

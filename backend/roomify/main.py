@@ -11,7 +11,8 @@ from PIL import Image
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import select, update
 
-from .storage import Base, Design, DesignRun, Project, Session, engine
+from .storage import Base, Design, DesignBrief, DesignRun, Project, Session, engine
+from .brief import DEFAULT_IMAGE_MODEL, design_prompt
 from .render import FloorFinish, Lighting, STYLES
 from .vision import normalize_image
 
@@ -149,7 +150,9 @@ def design_data(job):
     result = {key: getattr(job, key) for key in
               ("id", "style", "provider", "model", "status", "created_at", "started_at", "error")}
     run = job.run
-    return dict(result, lighting=run.lighting if run else "Daylight",
+    brief = job.brief
+    return dict(result, source_revision=brief.revision if brief else None, quality=brief.quality if brief else None,
+                lighting=run.lighting if run else "Daylight",
                 floor_finish=run.floor_finish if run else "Style palette",
                 attempts=run.attempts if run else 0, retry_at=run.retry_at if run else None,
                 finished_at=run.finished_at if run else None, render_ms=run.render_ms if run else None)
@@ -180,8 +183,11 @@ def queue_design(project_id: str, body: DesignRequest):
             raise HTTPException(409, "A design is already in progress.")
         job = Design(id=str(uuid4()), project_id=project_id, provider=body.provider,
                      style=body.style, created_at=int(time.time()),
-                     model=os.getenv("OPENAI_IMAGE_MODEL", "gpt-image-2") if body.provider == "openai" else "oblique-v2")
+                     model=os.getenv("OPENAI_IMAGE_MODEL", DEFAULT_IMAGE_MODEL) if body.provider == "openai" else "oblique-v2")
         job.run = DesignRun(lighting=body.lighting, floor_finish=body.floor_finish)
+        if body.provider == "openai":
+            job.brief = DesignBrief(revision=project.revision, quality="medium",
+                                    prompt=design_prompt(body.style, body.lighting, body.floor_finish, project.rooms))
         session.add(job)
         session.flush()
         return design_data(job)

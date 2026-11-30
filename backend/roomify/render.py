@@ -13,6 +13,7 @@ import numpy as np
 from PIL import Image, ImageEnhance
 from sqlalchemy import or_, select
 
+from .brief import design_prompt
 from .storage import Design, DesignRun, Project
 
 # RGB floor, wall face and wall cap.
@@ -25,12 +26,6 @@ STYLES = {
 
 Lighting = Literal["Daylight", "Warm evening", "Overcast"]
 FloorFinish = Literal["Style palette", "Natural oak", "Limestone"]
-STYLE_BRIEFS = {
-    "Modern": "Low-profile upholstered seating, walnut joinery, clean silhouettes and brushed metal accents.",
-    "Scandinavian": "Pale birch, woven wool, soft ivory upholstery and practical, human-scale furnishings.",
-    "Minimalist": "Restrained tonal plaster, concealed storage and a few precisely placed furniture pieces.",
-    "Industrial": "Blackened steel, worn leather, brick and concrete finishes with visible material texture.",
-}
 FLOORS = {"Natural oak": "#cea674", "Limestone": "#cbc6b6"}
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024  # Includes base64 and JSON for one requested frame.
 PROVIDER_DEADLINE = 240
@@ -75,21 +70,6 @@ class RetryableRenderError(RenderError):
         self.delay = delay
 
 
-def design_prompt(style, lighting, floor_finish):
-    return (
-        "Use the supplied floor plan as the spatial reference for one realistic furnished 3D "
-        "architectural concept. Show the entire footprint in a roof-off, gently oblique overhead "
-        "view. Keep the drawing orientation, relative room sizes, circulation paths, partitions, "
-        "doorways and windows in their indicated locations. Keep door swings and routes clear. "
-        "Use low cutaway walls for visibility. Place appropriately scaled furniture according to "
-        "room use. Leave ambiguous areas simple. Show believable materials, contact shadows and "
-        "depth. Keep text labels, dimensions and legends out of the rendered scene. "
-        f"Style: {style}. {STYLE_BRIEFS[style]} Lighting: {lighting}. "
-        + ("Use floors consistent with the style." if floor_finish == "Style palette"
-           else f"Use {floor_finish.lower()} flooring in primary living areas.")
-    )
-
-
 def _provider_error(code, headers, body):
     if code == 429:
         try:
@@ -104,6 +84,13 @@ def _provider_error(code, headers, body):
         return RenderError("Provider rate limit reached. Wait before generating again.")
     if code in (401, 403, 404):
         return RenderError("Provider access denied or model unavailable. Check the worker key and model access.")
+    if code in (400, 422):
+        try:
+            reason = json.loads(body)["error"]["code"]
+        except (KeyError, TypeError, ValueError):
+            reason = None
+        if reason in ("moderation_blocked", "content_policy_violation"):
+            return RenderError("Provider declined this image edit. Review the plan and choose another reference.")
     if code in (400, 413, 422):
         return RenderError("The provider rejected the image or settings. Check the plan and configured model.")
     return RenderError(f"Provider returned HTTP {code}. Review provider usage before generating again.")
@@ -134,15 +121,18 @@ async def _request_image(source, fields, key):
     try:
         png = base64.b64decode(json.loads(body)["data"][0]["b64_json"], validate=True)
         with Image.open(BytesIO(png)) as image:
-            if image.format != "PNG" or image.width * image.height > 8_294_400:
+            if image.format != "PNG":
                 raise ValueError("Unexpected image")
+            if f"{image.width}x{image.height}" != fields["size"]:
+                raise RenderError("Provider returned unexpected image dimensions. Check usage before generating again.")
             image.load()
         return png
     except (ValueError, KeyError, IndexError, TypeError, OSError, Image.DecompressionBombError):
         raise RenderError("Provider returned an unreadable image. Check usage before generating again.") from None
 
 
-def generate(source, style, provider, model, lighting="Daylight", floor_finish="Style palette"):
+def generate(source, style, provider, model, lighting="Daylight", floor_finish="Style palette",
+             prompt=None, quality="auto"):
     if provider == "mock":
         return mock_image(source, style, lighting, floor_finish)
     if provider != "openai" or os.getenv("VISUALIZATION_PROVIDER") != "openai":
@@ -158,7 +148,7 @@ def generate(source, style, provider, model, lighting="Daylight", floor_finish="
     elif ratio <= 0.8:
         size = "1024x1536"
     fields = {"model": model, "size": size, "n": "1", "output_format": "png",
-              "prompt": design_prompt(style, lighting, floor_finish)}
+              "quality": quality, "prompt": prompt or design_prompt(style, lighting, floor_finish)}
     return asyncio.run(_request_image(source, fields, key))
 
 
@@ -188,6 +178,8 @@ def process_design(sessions):
         job_id, attempt = job.id, run.attempts
         args = (session.get(Project, job.project_id).image, job.style, job.provider,
                 job.model, run.lighting, run.floor_finish)
+        if job.provider == "openai" and job.brief is not None:
+            args += (job.brief.prompt, job.brief.quality)
 
     started = time.perf_counter()
     image, error, retry_at = None, None, None

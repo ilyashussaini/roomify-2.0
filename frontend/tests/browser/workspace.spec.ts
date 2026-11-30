@@ -391,3 +391,33 @@ test('mobile Studio tab order follows comparison, settings and saved history', a
   await page.keyboard.press('Shift+Tab')
   await expect(page.getByRole('button', { name: 'Reuse selected design settings' })).toBeFocused()
 })
+
+test('a saved AI study opens full-frame and can be compared without submitting a job', async ({ page }) => {
+  await workspace(page)
+  // Only test view selection. This route supplies metadata for a stored study.
+  await page.route('**/api/projects/p1/designs', (route) => {
+    expect(route.request().method()).toBe('GET')
+    return route.fulfill({
+      json: {
+        live: true,
+        styles: ['Modern'],
+        lighting: ['Daylight'],
+        floor_finishes: ['Style palette'],
+        designs: [{ ...defaults, provider: 'openai', model: 'gpt-image-2.6-sunburst', id: 'existing' }],
+      },
+    })
+  })
+  await page.goto('/#/studio/p1/existing')
+  await expect(page.getByRole('button', { name: 'Full concept' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.locator('.preview-panel img')).toHaveAttribute(
+    'src',
+    '/api/projects/p1/designs/existing/image',
+  )
+  await expect(page.getByLabel('Renderer')).toHaveValue('mock')
+  await page.getByRole('button', { name: 'Comparison slider' }).click()
+  await expect(page.getByRole('slider')).toBeVisible()
+  await page.getByRole('button', { name: 'Side by side' }).click()
+  await expect(page.locator('.pair img')).toHaveCount(2)
+  await page.getByLabel('Renderer').selectOption('openai')
+  await expect(page.getByText(/Sends your plan and saved room guidance/)).toBeVisible()
+})

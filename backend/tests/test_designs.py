@@ -1,5 +1,7 @@
 import asyncio
 from base64 import b64encode
+from email import policy
+from email.parser import BytesParser
 import os
 import time
 from io import BytesIO
@@ -13,7 +15,8 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from roomify import main, render
-from roomify.storage import Base, Design, Project
+from roomify.brief import DEFAULT_IMAGE_MODEL, STYLE_BRIEFS
+from roomify.storage import Base, Design, DesignBrief, Project
 
 
 @pytest.fixture
@@ -87,25 +90,89 @@ def live_job():
                              lighting="Warm evening", floor_finish="Natural oak"))
 
 
-@pytest.mark.parametrize("style", render.STYLES)
+def output_png(dimensions=(1536, 1024)):
+    data = BytesIO()
+    Image.new("RGB", dimensions, "ivory").save(data, "PNG")
+    return data.getvalue()
+
+
+def edit_parts(request):
+    assert request.method == "POST"
+    assert str(request.url) == "https://api.openai.com/v1/images/edits"
+    assert request.headers["Authorization"] == "Bearer fixture-only"
+    message = BytesParser(policy=policy.default).parsebytes(
+        b"Content-Type: " + request.headers["Content-Type"].encode() + b"\r\n\r\n" + request.content)
+    return {part.get_param("name", header="Content-Disposition"): part for part in message.iter_parts()}
+
+
+@pytest.mark.parametrize("style", STYLE_BRIEFS)
 def test_provider_contract(store, provider, style):
     source = main.get_image("p").body
+    output = output_png()
 
     def respond(request):
-        assert str(request.url) == "https://api.openai.com/v1/images/edits"
-        assert request.headers["Authorization"] == "Bearer fixture-only"
-        for item in (source, b'filename="floor-plan.png"', b"1536x1024", b"image-model",
-                     render.STYLE_BRIEFS[style].encode(), b"room sizes", b"Warm evening", b"natural oak"):
-            assert item in request.content
-        return httpx.Response(200, json={"data": [{"b64_json": b64encode(source).decode()}]})
+        fields = edit_parts(request)
+        image = fields.pop("image")
+        assert image.get_filename() == "floor-plan.png" and image.get_content_type() == "image/png"
+        assert image.get_payload(decode=True) == source
+        prompt = fields.pop("prompt").get_payload(decode=True).decode()
+        assert all(text in prompt for text in (STYLE_BRIEFS[style], "room sizes", "Warm evening", "natural oak"))
+        assert {k: v.get_payload(decode=True).decode() for k, v in fields.items()} == {
+            "model": DEFAULT_IMAGE_MODEL, "size": "1536x1024", "quality": "medium", "output_format": "png", "n": "1"}
+        return httpx.Response(200, json={"data": [{"b64_json": b64encode(output).decode()}]})
 
     provider(respond)
-    assert render.generate(source, style, "openai", "image-model", "Warm evening", "Natural oak") == source
+    queued = main.queue_design("p", main.DesignRequest(provider="openai", style=style,
+                                                       lighting="Warm evening", floor_finish="Natural oak"))
+    assert render.process_design(store)
+    assert main.design_image("p", queued["id"]).body == output
+
+
+@pytest.mark.parametrize("dimensions, size", [((32, 32), (1024, 1024)), ((32, 64), (1024, 1536))])
+def test_edit_framing(provider, dimensions, size):
+    output = output_png(size)
+    def respond(request):
+        assert edit_parts(request)["size"].get_content() == f"{size[0]}x{size[1]}"
+        return httpx.Response(200, json={"data": [{"b64_json": b64encode(output).decode()}]})
+    provider(respond)
+    assert render.generate(output_png(dimensions), "Modern", "openai", DEFAULT_IMAGE_MODEL) == output
+
+
+def test_room_guidance_is_frozen_across_edits_and_retry(store, provider):
+    with store.begin() as session:
+        p = session.get(Project, "p")
+        p.status = "ready"
+    room = main.Room(id="r", name="Bedroom private notes", x=.1, y=.25, width=.4, height=.5)
+    main.save_rooms("p", main.RoomEdit(revision=0, rooms=[room]))
+    prompts = []
+    output = output_png()
+    def respond(request):
+        prompts.append(edit_parts(request)["prompt"].get_payload(decode=True).decode())
+        if len(prompts) == 1:
+            return httpx.Response(429, headers={"Retry-After": "5"})
+        return httpx.Response(200, json={"data": [{"b64_json": b64encode(output).decode()}]})
+    provider(respond)
+    job = live_job()
+    assert (job["source_revision"], job["quality"]) == (1, "medium")
+    main.save_rooms("p", main.RoomEdit(revision=1, rooms=[]))
+    assert render.process_design(store)
+    with store.begin() as session:
+        brief = session.get(DesignBrief, job["id"])
+        assert brief.revision == 1 and brief.prompt == prompts[0]
+        session.get(Design, job["id"]).run.retry_at = 1
+    assert render.process_design(store)
+    assert prompts[0] == prompts[1]
+    assert "bedroom [10.0, 25.0, 50.0, 75.0]" in prompts[1] and "private notes" not in prompts[1]
+    second = live_job()
+    with store() as session:
+        assert "room extents" not in session.get(DesignBrief, second["id"]).prompt
 
 
 @pytest.mark.parametrize("failure, expected", [
     (httpx.ReadTimeout("secret text"), "timed out"),
     (httpx.WriteError("secret text"), "interrupted"),
+    (httpx.Response(400, json={"error": {"code": "moderation_blocked"}}), "declined"),
+    (httpx.Response(200, json={"data": [{"b64_json": b64encode(output_png((16, 16))).decode()}]}), "unexpected image dimensions"),
     (httpx.Response(403, text="secret text"), "access denied"),
     (httpx.Response(500, text="secret text"), "HTTP 500"),
     (httpx.Response(429, json={"error": {"code": "insufficient_quota"}}), "quota"),
@@ -139,7 +206,7 @@ def test_wall_clock_deadline(store, provider, monkeypatch):
 
 
 def test_rate_limit_retry_survives_new_session(store, provider):
-    source = main.get_image("p").body
+    source = output_png()
     responses = iter([httpx.Response(429, headers={"Retry-After": "30"}),
                       httpx.Response(200, json={"data": [{"b64_json": b64encode(source).decode()}]})])
     provider(lambda request: next(responses))
