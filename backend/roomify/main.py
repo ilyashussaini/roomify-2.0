@@ -2,18 +2,19 @@ from contextlib import asynccontextmanager
 from io import BytesIO
 import os
 import time
-from typing import Literal, get_args
+from typing import Annotated, Literal, get_args
 from uuid import uuid4
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, Response, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, Query, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from PIL import Image
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import select, update
 
-from .storage import Base, Design, DesignBrief, DesignRun, Project, Session, engine
+from .storage import Base, Design, DesignBrief, DesignRun, Project, PuterTicket, Session, engine
 from .brief import DEFAULT_IMAGE_MODEL, design_prompt
-from .render import FloorFinish, Lighting, STYLES
+from . import puter
+from .render import FloorFinish, Lighting, STALE_AFTER, STYLES
 from .vision import normalize_image
 
 MAX_UPLOAD = 10 * 1024 * 1024
@@ -141,7 +142,7 @@ def save_rooms(project_id: str, edit: RoomEdit):
 
 class DesignRequest(BaseModel):
     style: Literal["Modern", "Scandinavian", "Minimalist", "Industrial"]
-    provider: Literal["mock", "openai"]
+    provider: Literal["mock", "openai", "puter"]
     lighting: Lighting = "Daylight"
     floor_finish: FloorFinish = "Style palette"
 
@@ -165,13 +166,15 @@ def list_designs(project_id: str):
         jobs = session.scalars(select(Design).outerjoin(DesignRun).where(Design.project_id == project_id)
                                .order_by(Design.created_at.desc(), DesignRun.submitted_at.desc().nulls_last(),
                                          Design.id.desc()))
-        return {"live": os.getenv("VISUALIZATION_PROVIDER") == "openai",
+        return {"puter": bool(puter.publisher_key()), "live": os.getenv("VISUALIZATION_PROVIDER") == "openai",
                 "styles": list(STYLES), "lighting": get_args(Lighting), "floor_finishes": get_args(FloorFinish),
                 "designs": [design_data(job) for job in jobs]}
 
 
 @app.post("/api/projects/{project_id}/designs", status_code=202)
-def queue_design(project_id: str, body: DesignRequest):
+def queue_design(project_id: str, body: DesignRequest, authorization: Annotated[str | None, Header()] = None):
+    if body.provider == "puter":
+        puter.authorize_publisher(authorization)
     if body.provider == "openai" and os.getenv("VISUALIZATION_PROVIDER") != "openai":
         raise HTTPException(422, "Live generation is disabled.")
     with Session.begin() as session:
@@ -185,12 +188,86 @@ def queue_design(project_id: str, body: DesignRequest):
                      style=body.style, created_at=int(time.time()),
                      model=os.getenv("OPENAI_IMAGE_MODEL", DEFAULT_IMAGE_MODEL) if body.provider == "openai" else "oblique-v2")
         job.run = DesignRun(lighting=body.lighting, floor_finish=body.floor_finish)
-        if body.provider == "openai":
-            job.brief = DesignBrief(revision=project.revision, quality="medium",
+        if body.provider == "puter":
+            job.model = puter.MODEL
+            job.status = "running"
+            job.started_at = job.created_at
+            job.run.attempts = 1
+        if body.provider in ("openai", "puter"):
+            job.brief = DesignBrief(revision=project.revision, quality="medium" if body.provider == "openai" else "provider default",
                                     prompt=design_prompt(body.style, body.lighting, body.floor_finish, project.rooms))
         session.add(job)
         session.flush()
+        result = design_data(job)
+        if body.provider == "puter":
+            aspect = project.width / project.height
+            w, h = (3, 2) if aspect >= 1.25 else (2, 3) if aspect <= 0.8 else (1, 1)
+            token, digest = puter.issue_ticket()
+            session.add(PuterTicket(design_id=job.id, digest=digest))
+            result.update(prompt=job.brief.prompt, ratio={"w": w, "h": h}, completion_token=token)
+        return result
+
+
+def browser_job(session, project_id, design_id, authorization):
+    digest = session.scalar(select(PuterTicket.digest).join(Design).where(
+        Design.id == design_id, Design.project_id == project_id, Design.provider == "puter"))
+    puter.authorize_ticket(authorization, digest)
+    job = session.get(Design, design_id, with_for_update=True)
+    if not job or job.project_id != project_id or job.provider != "puter":
+        raise HTTPException(404, "Puter study not found.")
+    if int(time.time()) - job.started_at >= STALE_AFTER:
+        raise HTTPException(409, "This browser study has expired.")
+    return job
+
+
+def finish_browser_job(project_id, design_id, authorization, *, image=None, reason=None):
+    with Session.begin() as session:
+        job = browser_job(session, project_id, design_id, authorization)
+        if reason is not None and reason not in puter.FAILURES:
+            raise HTTPException(422, "Unknown failure reason.")
+        # A lost HTTP response can be retried without regenerating or replacing a saved image.
+        if job.status == "ready" and image is not None:
+            return design_data(job)
+        now = int(time.time())
+        if job.status != "running":
+            raise HTTPException(409, "This browser study has ended.")
+        job.status = "ready" if image is not None else "failed"
+        job.image, job.error = image, puter.FAILURES.get(reason)
+        job.run.finished_at = now
+        job.run.render_ms = (now - job.started_at) * 1000
         return design_data(job)
+
+
+def check_browser_upload(project_id, design_id, authorization):
+    with Session.begin() as session:
+        job = browser_job(session, project_id, design_id, authorization)
+        if job.status == "ready":
+            return design_data(job)
+        if job.status != "running":
+            raise HTTPException(409, "This browser study has ended.")
+
+
+@app.put("/api/projects/{project_id}/designs/{design_id}/puter-result")
+async def save_browser_result(project_id: str, design_id: str, request: Request,
+                              authorization: Annotated[str | None, Header()] = None):
+    saved = await run_in_threadpool(check_browser_upload, project_id, design_id, authorization)
+    if saved:
+        return saved
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > MAX_UPLOAD:
+            raise HTTPException(413, "The render exceeds the 10 MiB image limit.")
+        data.extend(chunk)
+    try:
+        png, _, _ = await run_in_threadpool(normalize_image, bytes(data), ("PNG", "JPEG", "WEBP"))
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+        raise HTTPException(422, "Use a readable rendered image within the supported dimensions.") from exc
+    return await run_in_threadpool(finish_browser_job, project_id, design_id, authorization, image=png)
+
+
+@app.post("/api/projects/{project_id}/designs/{design_id}/puter-failure")
+def fail_browser_job(project_id: str, design_id: str, reason: str, authorization: Annotated[str | None, Header()] = None):
+    return finish_browser_job(project_id, design_id, authorization, reason=reason)
 
 
 @app.get("/api/projects/{project_id}/designs/{design_id}/image")

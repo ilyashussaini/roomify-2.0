@@ -35,6 +35,7 @@ flowchart LR
     Nginx --> API["FastAPI"]
     API --> DB[("PostgreSQL")]
     Worker["OpenCV worker"] --> DB
+    Browser -->|Signed-in image edit| Puter["Puter AI"]
 ```
 
 - The API validates uploads, strips metadata, flattens transparency, and stores a normalized PNG plus the project record. It accepts PNG and JPEG up to 10 MiB, 4096 px per side, and 8 megapixels.
@@ -57,11 +58,12 @@ cd frontend
 pnpm install --frozen-lockfile
 pnpm run build
 pnpm test
+python -m pip install -r ../backend/requirements.txt
 pnpm exec playwright install --with-deps chromium
 pnpm run test:browser
 ```
 
-Use Node.js 24 and pnpm 11.25.0 for the standalone frontend build.
+Use Node.js 24 and pnpm 11.25.0 for the standalone frontend build. Browser tests also start FastAPI with a temporary SQLite database and a stubbed Puter SDK.
 
 ## Deployment plan and milestones
 
@@ -134,7 +136,11 @@ The prompt asks the model to follow the footprint, relative room sizes, doors, w
 
 See the [provider audit, evaluation set, review rubric and proposed live budget](docs/visualization-evaluation.md). Photorealism and layout fidelity await an approved live trial.
 
-### Enable live generation
+### Use Puter AI
+
+Puter AI uses the signed-in browser and saves each completed concept to the same PostgreSQL gallery. The installation operator supplies a private Roomify publishing key. Users sign in to Puter and authorize one image at a time. The Studio checks the account allowance before sending the floor plan. Local mock remains the default. See the [setup, usage limits, reference audit and two-image comparison plan](docs/puter-rendering.md).
+
+### Enable direct OpenAI generation
 
 Set `VISUALIZATION_PROVIDER=openai` in the private root `.env`, supply an image-enabled `OPENAI_API_KEY` and choose an accessible `OPENAI_IMAGE_MODEL` (default `gpt-image-2.6-sunburst`). Apply the configuration with `docker compose up -d --build`. Select **Real AI · OpenAI (paid)** in the studio to submit a live request. Only the worker container receives the key. Each accepted request can incur a charge. Keep deployments behind access control while using the shared project library. [OpenAI image edits API](https://developers.openai.com/api/reference/resources/images/methods/edit)
 

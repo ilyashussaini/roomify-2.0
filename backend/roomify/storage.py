@@ -41,6 +41,13 @@ class Design(Base):
     run: Mapped["DesignRun | None"] = relationship(lazy="selectin")
 
 
+class PuterTicket(Base):
+    __tablename__ = "puter_tickets"
+
+    design_id: Mapped[str] = mapped_column(ForeignKey("designs.id"), primary_key=True)
+    digest: Mapped[bytes] = mapped_column(LargeBinary(32))
+
+
 class DesignBrief(Base):
     """Immutable submission-time guidance for new live edits; older jobs have no row."""
     __tablename__ = "design_briefs"

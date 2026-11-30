@@ -1412,3 +1412,15 @@ select {
     display: none;
   }
 }
+
+.settings .puter-consent {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  font-weight: 400;
+}
+
+.settings .puter-consent input {
+  width: auto;
+  margin-top: 0.2em;
+}

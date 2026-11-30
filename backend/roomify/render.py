@@ -13,6 +13,7 @@ import numpy as np
 from PIL import Image, ImageEnhance
 from sqlalchemy import or_, select
 
+from . import puter
 from .brief import design_prompt
 from .storage import Design, DesignRun, Project
 
@@ -155,7 +156,7 @@ def generate(source, style, provider, model, lighting="Daylight", floor_finish="
 def process_design(sessions):
     now = int(time.time())
     with sessions.begin() as session:
-        queued = (Design.status == "queued") & or_(DesignRun.retry_at.is_(None), DesignRun.retry_at <= now)
+        queued = (Design.provider != "puter") & (Design.status == "queued") & or_(DesignRun.retry_at.is_(None), DesignRun.retry_at <= now)
         stale = (Design.status == "running") & (Design.started_at < now - STALE_AFTER)
         job = session.scalars(select(Design).outerjoin(DesignRun).where(queued | stale)
                               .order_by(Design.created_at, Design.id).limit(1)
@@ -166,6 +167,9 @@ def process_design(sessions):
             job.run = DesignRun(lighting="Daylight", floor_finish="Style palette",
                                 attempts=int(job.status == "running"))
         run = job.run
+        if job.provider == "puter":
+            job.status, job.error, run.finished_at = "failed", puter.INTERRUPTED, now
+            return True
         if job.status == "running" and (job.provider != "mock" or run.attempts >= MAX_ATTEMPTS):
             job.status = "failed"
             job.error = ("Worker interrupted. Review provider usage before resubmitting." if job.provider == "openai"
@@ -200,6 +204,9 @@ def process_design(sessions):
     with sessions.begin() as session:
         job = session.get(Design, job_id, with_for_update=True)
         # A stale worker must never overwrite a newer attempt or terminal state.
+        if job.provider == "puter":
+            job.status, job.error, run.finished_at = "failed", puter.INTERRUPTED, now
+            return True
         if job.status == "running" and job.run.attempts == attempt:
             job.image, job.error = image, error
             job.run.retry_at = retry_at

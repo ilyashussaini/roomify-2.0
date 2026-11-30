@@ -27,7 +27,7 @@ type Entry = {
   created_at: number
 }
 const imagePath = (d: Entry) => '/api/projects/' + d.project_id + '/designs/' + d.id + '/image'
-const label = (d: Entry) => (d.provider === 'mock' ? 'Mock preview' : 'AI concept')
+const label = (d: Entry) => (d.provider === 'puter' ? 'Puter AI concept' : d.provider === 'mock' ? 'Mock preview' : 'AI concept')
 
 function ProjectTile({ item, open }: { item: ProjectCard; open: () => void }) {
   return (
