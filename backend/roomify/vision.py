@@ -104,8 +104,16 @@ def _wall_evidence(gray: np.ndarray):
     # lighter furniture and type. Thin-line plans retain their original ink.
     distances = cv2.distanceTransform(ink, cv2.DIST_C, 3)
     weight = int(np.percentile(distances[long_ink], 75))
-    diameter = min(weight | 1, max(3, round(short * 0.012) | 1))
-    thick = cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones((diameter, diameter), np.uint8))
+    # Area resizing can give equal-width walls two or three ink pixels
+    # depending on alignment. Rounding weight 2 up to 3 erases the narrower
+    # run from measured evidence, even when it still encloses a room.
+    diameter = min(weight, max(3, round(short * 0.012) | 1))
+    kernel = np.ones((diameter, diameter), np.uint8)
+    core = cv2.erode(ink, kernel)
+    # Reflect the erosion anchor for dilation so an even kernel opens the
+    # original ink in place. OpenCV centers both operations at diameter // 2.
+    opposite = (diameter - 1) // 2
+    thick = cv2.dilate(core, kernel, anchor=(opposite, opposite))
     directions = []
     for axis, kernel in zip(axes, (line, line.T)):
         anchors = cv2.morphologyEx(thick, cv2.MORPH_OPEN, kernel)

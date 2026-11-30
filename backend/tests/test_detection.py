@@ -5,9 +5,9 @@ import pytest
 from PIL import Image, ImageDraw
 
 from benchmarks.challenge import challenge_cases, real_cases
-from benchmarks.dataset import LAYOUTS, render
+from benchmarks.dataset import Case, LAYOUTS, render
 from benchmarks.evaluate import match
-from roomify.vision import detect_rooms, near_duplicate, wall_mask
+from roomify.vision import detect_rooms, near_duplicate, normalize_image, wall_mask
 
 
 @pytest.mark.parametrize("layout", LAYOUTS, ids=lambda layout: layout.name)
@@ -46,12 +46,37 @@ def test_match_is_one_to_one_and_threshold_is_inclusive():
     assert match([half], [room], 0.51) == (0, 1, 1, 0.0)
 
 
-def score_case(case):
+def score_case(case, threshold=0.50):
     with Image.open(BytesIO(case.png)) as image:
         w, h = image.size
     boxes = [(r["x"] * w, r["y"] * h, (r["x"] + r["width"]) * w,
               (r["y"] + r["height"]) * h) for r in detect_rooms(case.png)]
-    return match(boxes, case.boxes, 0.50)
+    return match(boxes, case.boxes, threshold)
+
+
+@pytest.mark.parametrize("width", [3000, 4000])
+@pytest.mark.parametrize("offset", [0, 1])
+def test_resized_four_room_plan_preserves_interiors(width, offset):
+    # Recreate the review PNG, including the different alignment of Pillow's
+    # inset rectangle and its four-pixel-wide centered divider strokes.
+    height = 2000
+    plan = Image.new("RGB", (width, height), "white")
+    pen = ImageDraw.Draw(plan)
+    left, right = width // 10 + offset, 9 * width // 10 + offset
+    top, bottom = height // 10 + offset, 9 * height // 10 + offset
+    cx, cy = width // 2 + offset, height // 2 + offset
+    pen.rectangle((left, top, right, bottom), outline="black", width=4)
+    pen.line((cx, top, cx, bottom), fill="black", width=4)
+    pen.line((left, cy, right, cy), fill="black", width=4)
+    stream = BytesIO()
+    plan.save(stream, format="PNG")
+    png, _, _ = normalize_image(stream.getvalue())
+
+    boxes = [(x0, y0, x1, y1)
+             for y0, y1 in ((top + 4, cy - 1), (cy + 3, bottom - 3))
+             for x0, x1 in ((left + 4, cx - 1), (cx + 3, right - 3))]
+    case = Case("four-room-review", "regression", png, boxes)
+    assert score_case(case, threshold=0.99)[:3] == (4, 0, 0)
 
 
 @pytest.mark.parametrize("layout", LAYOUTS, ids=lambda layout: layout.name)
