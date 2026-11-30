@@ -17,7 +17,7 @@ import {
 import '@fontsource-variable/dm-sans/wght.css'
 import '@fontsource/instrument-serif/latin-400.css'
 import './style.css'
-import { request, samplePlan, type Project, type ProjectCard } from './api'
+import { request, samplePlan, type Project, type ProjectCard, type Room } from './api'
 import { Library, type View } from './Library'
 import { Editor } from './Editor'
 import { DesignStudio } from './DesignStudio'
@@ -42,13 +42,18 @@ function initialRecent(): string[] {
 function App() {
   const [route, setRoute] = useState(readRoute)
   const routeRef = useRef(route)
+  const navigationVersion = useRef(0)
   const dirty = useRef(false)
   const [projects, setProjects] = useState<ProjectCard[]>([])
   const [loaded, setLoaded] = useState(false)
   const [recent, setRecent] = useState(initialRecent)
   const [project, setProject] = useState<Project | null>(null)
-  const [error, setError] = useState('')
-  const [attempt, retry] = useState(0)
+  const [listError, setListError] = useState('')
+  const [detailError, setDetailError] = useState('')
+  const [sampleError, setSampleError] = useState('')
+  const [listAttempt, retryList] = useState(0)
+  const [detailAttempt, retryDetail] = useState(0)
+  const [saving, setSaving] = useState<Set<string>>(() => new Set())
   const [upload, setUpload] = useState(false)
   const [busy, setBusy] = useState(false)
   const [file, setFile] = useState<File | null>(null)
@@ -58,6 +63,13 @@ function App() {
   const inProject = (section === 'editor' || section === 'studio') && !!id
   const page: View = section === 'projects' || section === 'gallery' ? section : 'overview'
   const current = inProject && project?.id === id ? project : null
+
+  function applyProject(snapshot: Project) {
+    // A detail GET can arrive after a newer PUT for the same project.
+    setProject((previous) =>
+      previous?.id === snapshot.id && previous.revision > snapshot.revision ? previous : snapshot,
+    )
+  }
 
   useEffect(() => {
     const change = () => {
@@ -69,9 +81,12 @@ function App() {
       }
       dirty.current = false
       if (next.split('/')[2] !== routeRef.current.split('/')[2]) setProject(null)
+      navigationVersion.current++
       routeRef.current = next
       setRoute(next)
-      setError('')
+      setUpload(false)
+      setDetailError('')
+      setSampleError('')
       window.scrollTo(0, 0)
     }
     function before(event: BeforeUnloadEvent) {
@@ -91,14 +106,16 @@ function App() {
     const controller = new AbortController()
     request<ProjectCard[]>('/projects', { signal: controller.signal })
       .then((items) => {
-        setProjects(items)
+        // A creation can finish while the initial library snapshot is in flight.
+        setProjects((known) => [...new Map([...items, ...known].map((item) => [item.id, item])).values()])
+        setListError('')
         setLoaded(true)
       })
       .catch((err) => {
-        if (!controller.signal.aborted) setError(message(err))
+        if (!controller.signal.aborted) setListError(message(err))
       })
     return () => controller.abort()
-  }, [attempt])
+  }, [listAttempt])
   useEffect(() => {
     if (!inProject) return
     const controller = new AbortController()
@@ -107,12 +124,12 @@ function App() {
       try {
         const p = await request<Project>('/projects/' + id, { signal: controller.signal })
         if (controller.signal.aborted) return
-        setProject(p)
+        applyProject(p)
         setProjects((prev) => prev.map((item) => (item.id === id ? p : item)))
-        setError('')
+        setDetailError('')
         if (p.status === 'queued') timer = setTimeout(load, 1000)
       } catch (err) {
-        if (!controller.signal.aborted) setError(message(err))
+        if (!controller.signal.aborted) setDetailError(message(err))
       }
     }
     void load()
@@ -129,7 +146,7 @@ function App() {
       controller.abort()
       clearTimeout(timer)
     }
-  }, [id, inProject, attempt])
+  }, [id, inProject, detailAttempt])
   useEffect(() => {
     document.title =
       (current?.name ?? (inProject ? 'Project' : sections.find((s) => s.id === page)?.label)) + ' · Roomify'
@@ -146,24 +163,46 @@ function App() {
   async function create(sample = false) {
     if (busy || (!sample && !file)) return
     if (dirty.current && !window.confirm('Discard unsaved room edits and open a new project?')) return
+    const origin = navigationVersion.current
     setBusy(true)
     setFormError('')
-    setError('')
+    setSampleError('')
     try {
       const data = new FormData()
       data.set('name', sample ? 'Courtyard House' : name.trim())
       data.set('image', sample ? await samplePlan() : file!)
       const p = await request<Project>('/projects', { method: 'POST', body: data })
-      setProjects((prev) => [...prev, p])
-      setProject(p)
+      setProjects((prev) => (prev.some((item) => item.id === p.id) ? prev : [...prev, p]))
+      if (origin !== navigationVersion.current || readRoute() !== routeRef.current) return
       setUpload(false)
       dirty.current = false
       go('/editor/' + p.id)
     } catch (err) {
-      if (sample) setError(message(err))
-      else setFormError(message(err))
+      if (origin === navigationVersion.current) {
+        if (sample) setSampleError(message(err))
+        else setFormError(message(err))
+      }
     } finally {
       setBusy(false)
+    }
+  }
+  async function saveRooms(source: Project, rooms: Room[]) {
+    setSaving((previous) => new Set(previous).add(source.id))
+    try {
+      const saved = await request<Project>('/projects/' + source.id + '/rooms', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ revision: source.revision, rooms }),
+      })
+      if (routeRef.current.split('/')[2] === saved.id) {
+        applyProject(saved)
+      }
+    } finally {
+      setSaving((previous) => {
+        const next = new Set(previous)
+        next.delete(source.id)
+        return next
+      })
     }
   }
   function chooseFile(next: File | undefined) {
@@ -236,15 +275,36 @@ function App() {
           </button>
         </header>
         <main id="content" tabIndex={-1}>
-          {error && (
+          {!inProject && listError && (
             <div className="error" role="alert">
-              {error}{' '}
+              {listError}{' '}
               <button
                 onClick={() => {
-                  setError('')
-                  retry((n) => n + 1)
+                  setListError('')
+                  retryList((n) => n + 1)
                 }}
               >
+                Retry
+              </button>
+            </div>
+          )}
+          {inProject && detailError && (
+            <div className="error" role="alert">
+              {detailError}{' '}
+              <button
+                onClick={() => {
+                  setDetailError('')
+                  retryDetail((n) => n + 1)
+                }}
+              >
+                Retry
+              </button>
+            </div>
+          )}
+          {!inProject && sampleError && (
+            <div className="error" role="alert">
+              {sampleError}{' '}
+              <button disabled={busy} onClick={() => void create(true)}>
                 Retry
               </button>
             </div>
@@ -277,7 +337,8 @@ function App() {
                   <Editor
                     key={id + current.status}
                     project={current}
-                    onSaved={setProject}
+                    onSave={saveRooms}
+                    busy={saving.has(id)}
                     onDirty={(v) => {
                       dirty.current = v
                     }}
@@ -285,7 +346,7 @@ function App() {
                 )}
               </>
             ) : (
-              !error && (
+              !detailError && (
                 <div className="skeleton" role="status">
                   Opening project…
                 </div>

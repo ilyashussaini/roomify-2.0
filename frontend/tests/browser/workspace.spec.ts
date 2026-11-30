@@ -176,3 +176,164 @@ test('draw a room on the plan, then remove and persist it', async ({ page }) => 
   await expect(page.getByText('All changes saved')).toBeVisible()
   await expect(page.locator('.overlay')).toHaveCount(1)
 })
+
+function gate() {
+  let release!: () => void
+  const promise = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  return { promise, release }
+}
+
+const sample = { ...original, id: 'sample', name: 'Courtyard House' }
+
+test('late sample creation keeps the active draft and its navigation warning', async ({ page }) => {
+  await workspace(page)
+  const started = gate()
+  const finish = gate()
+  await page.route('**/api/projects', async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback()
+    started.release()
+    await finish.promise
+    await route.fulfill({ status: 201, json: sample })
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Try sample plan' }).click()
+  await started.promise
+  await page.getByRole('button', { name: /Editable Court House/ }).click()
+  await page.getByLabel('Name', { exact: true }).fill('Private draft')
+  finish.release()
+  // New project is re-enabled in the same render that processes the response.
+  await expect(page.locator('.topbar button')).toBeEnabled()
+  await expect(page).toHaveURL(/#\/editor\/p1$/)
+  await expect(page.getByLabel('Name', { exact: true })).toHaveValue('Private draft')
+  await expect(page.getByText('Unsaved edits')).toBeVisible()
+  const warning = page.waitForEvent('dialog')
+  const leave = page.getByRole('link', { name: 'Design studio' }).click()
+  await (await warning).dismiss()
+  await leave
+  await expect(page).toHaveURL(/#\/editor\/p1$/)
+  await page.getByRole('button', { name: 'Save edits' }).click()
+  await expect(page.getByText('All changes saved')).toBeVisible()
+  await page.getByRole('link', { name: 'Overview', exact: true }).click()
+  await expect(page.getByRole('button', { name: /Editable Courtyard House/ })).toBeVisible()
+})
+
+for (const reopen of ['after completion', 'before completion']) {
+  test('room save survives switching tabs and reopening ' + reopen, async ({ page }) => {
+    await workspace(page)
+    const started = gate()
+    const finish = gate()
+    let saved = structuredClone(original)
+    const revisions: number[] = []
+    await page.route('**/api/projects/p1', (route) => route.fulfill({ json: saved }))
+    await page.route('**/api/projects/p1/rooms', async (route) => {
+      const body = route.request().postDataJSON()
+      revisions.push(body.revision)
+      if (body.revision !== saved.revision)
+        return route.fulfill({ status: 409, json: { detail: 'Revision conflict' } })
+      started.release()
+      await finish.promise
+      saved = { ...saved, rooms: body.rooms, revision: saved.revision + 1 }
+      await route.fulfill({ json: saved })
+    })
+    await page.goto('/#/editor/p1')
+    await page.getByRole('button', { name: 'Add centered room' }).click()
+    await page.getByLabel('Name', { exact: true }).fill('Reading room')
+    await page.getByLabel('width (%)').fill('24')
+    await expect(page.getByText('Unsaved edits')).toBeVisible()
+    await page.getByRole('button', { name: 'Save edits' }).click()
+    await started.promise
+    page.on('dialog', (d) => d.accept())
+    await page.getByRole('link', { name: 'Design studio' }).click()
+    await expect(page.getByRole('heading', { name: 'Design settings' })).toBeVisible()
+    if (reopen === 'before completion') {
+      await page.getByRole('link', { name: 'Floor plan' }).click()
+      await expect(page.getByLabel('Name', { exact: true })).toBeDisabled()
+      await expect(page.getByText('Saving room edits…')).toBeVisible()
+    }
+    finish.release()
+    await expect(page.getByText(/2 saved rooms/)).toBeVisible()
+    if (reopen === 'after completion') await page.getByRole('link', { name: 'Floor plan' }).click()
+    await expect(page.getByText('All changes saved')).toBeVisible()
+    await page.getByRole('button', { name: 'Select Reading room', exact: true }).click()
+    await expect(page.getByLabel('width (%)')).toHaveValue('24')
+    await page.getByLabel('Name', { exact: true }).fill('Library')
+    await page.getByRole('button', { name: 'Save edits' }).click()
+    await expect(page.getByText('All changes saved')).toBeVisible()
+    expect(revisions).toEqual([1, 2])
+    expect(saved.revision).toBe(3)
+    expect(saved.rooms[1]).toMatchObject({ name: 'Library', width: 0.24 })
+    await page.reload()
+    await expect(page.getByRole('button', { name: 'Select Library', exact: true })).toBeVisible()
+  })
+}
+
+test('retry resubmits a failed sample creation', async ({ page }) => {
+  await workspace(page)
+  let posts = 0,
+    lists = 0
+  await page.route('**/api/projects', (route) => {
+    if (route.request().method() === 'GET') {
+      lists++
+      return route.fallback()
+    }
+    posts++
+    expect(route.request().postDataBuffer()?.includes(Buffer.from('Courtyard House'))).toBe(true)
+    return posts === 1
+      ? route.fulfill({ status: 503, json: { detail: 'Sample unavailable' } })
+      : route.fulfill({ status: 201, json: sample })
+  })
+  await page.route('**/api/projects/sample', (route) => route.fulfill({ json: sample }))
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Try sample plan' }).click()
+  await expect(page.getByRole('alert')).toContainText('Sample unavailable')
+  await page.getByRole('button', { name: 'Retry', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Room inspector' })).toBeVisible()
+  expect({ posts, lists }).toEqual({ posts: 2, lists: 1 })
+})
+
+test('project controls fit a 320px viewport', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 720 })
+  await workspace(page)
+  for (const tab of ['studio', 'editor']) {
+    await page.goto('/#/' + tab + '/p1')
+    await expect(page.locator('.project-tabs')).toBeVisible()
+    await page.evaluate(() => document.fonts.ready)
+    const bounds = await page
+      .locator('.rail nav a, .crumb a, .topbar button, .project-tabs a')
+      .evaluateAll((els) =>
+        els.map((el) => {
+          const r = el.getBoundingClientRect()
+          return [r.left, r.right]
+        }),
+      )
+    expect(
+      bounds.every(([left, right]) => left >= 0 && right <= 320),
+      JSON.stringify(bounds),
+    ).toBe(true)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320)
+  }
+})
+
+test('mobile Studio tab order follows comparison, settings and saved history', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await workspace(page)
+  await page.goto('/#/studio/p1')
+  const slider = page.getByRole('slider')
+  const style = page.getByRole('button', { name: 'Modern', exact: true })
+  const history = page.locator('.history-list button').first()
+  const top = async (selector: string) =>
+    page.locator(selector).evaluate((el) => el.getBoundingClientRect().top)
+  await expect(slider).toBeVisible()
+  expect(await top('.preview-panel')).toBeLessThan(await top('.settings'))
+  expect(await top('.settings')).toBeLessThan(await top('.history'))
+  await slider.focus()
+  await page.keyboard.press('Tab')
+  await expect(style).toBeFocused()
+  await page.getByRole('button', { name: 'Reuse selected design settings' }).focus()
+  await page.keyboard.press('Tab')
+  await expect(history).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
+  await expect(page.getByRole('button', { name: 'Reuse selected design settings' })).toBeFocused()
+})

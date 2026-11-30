@@ -827,7 +827,19 @@ select {
 .save {
   margin-top: 12px;
 }
-.preview-column {
+.studio-layout {
+  grid-template-areas: 'preview settings' 'history settings';
+  grid-template-rows: auto 1fr;
+}
+.studio-layout > .preview-panel {
+  grid-area: preview;
+}
+.studio-layout > .settings {
+  grid-area: settings;
+}
+.studio-layout > .history {
+  grid-area: history;
+  margin-top: 0;
   min-width: 0;
 }
 .swipe,
@@ -1154,34 +1166,12 @@ select {
   .studio-layout {
     grid-template-columns: minmax(0, 1fr);
   }
-  .studio-layout .settings {
-    grid-row: 2;
-  }
   .studio-layout {
-    display: flex;
-    flex-direction: column;
-  }
-  .studio-layout > * {
-    width: 100%;
+    grid-template-areas: 'preview' 'settings' 'history';
+    grid-template-rows: auto;
   }
   .style-grid {
     grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-  .preview-column {
-    display: contents;
-  }
-  .preview-panel {
-    order: 0;
-  }
-  .settings {
-    order: 1;
-  }
-  .history {
-    order: 2;
-  }
-  .studio-layout .preview-panel,
-  .studio-layout .history {
-    width: 100%;
   }
 }
 @media (max-width: 700px) {
@@ -1412,5 +1402,13 @@ select {
 @media (max-width: 700px) {
   .board {
     --board-min: 285px;
+  }
+}
+
+@media (max-width: 380px) {
+  .crumb > svg:first-child,
+  .crumb > span,
+  .crumb > span + svg {
+    display: none;
   }
 }

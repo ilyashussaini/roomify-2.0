@@ -181,61 +181,27 @@ export function DesignStudio({ projectId, initialDesign }: { projectId: string; 
   const generateLabel = useOpenAI ? action + ' with OpenAI' : action + ' mock preview'
   return (
     <section className="studio-layout" aria-label="Architectural visualization">
-      <div className="preview-column">
-        {design ? (
-          <Comparison projectId={projectId} design={design} />
-        ) : (
-          <section className="preview-panel">
-            <header className="panel-head">
-              <h2>Plan reference</h2>
-              <ImageIcon />
-            </header>
-            <div className="source-stage">
-              <img src={'/api/projects/' + projectId + '/image'} alt="Uploaded floor plan" />
-              <span className="image-label left">Source plan</span>
-            </div>
-            <div className="preview-footer">
-              <Layers2 />
-              <div>
-                <strong>{library ? 'Ready for a design study' : 'Loading designs…'}</strong>
-                <small>Choose a style and renderer to create a visualization.</small>
-              </div>
-            </div>
-          </section>
-        )}
-        <section className="history">
-          <div className="section-head">
-            <h2>
-              Saved designs <span className="count">{library?.designs.length ?? 0}</span>
-            </h2>
+      {design ? (
+        <Comparison projectId={projectId} design={design} />
+      ) : (
+        <section className="preview-panel">
+          <header className="panel-head">
+            <h2>Plan reference</h2>
+            <ImageIcon />
+          </header>
+          <div className="source-stage">
+            <img src={'/api/projects/' + projectId + '/image'} alt="Uploaded floor plan" />
+            <span className="image-label left">Source plan</span>
           </div>
-          {library?.designs.length ? (
-            <div className="history-list">
-              {library.designs.map((d) => (
-                <button key={d.id} aria-pressed={design?.id === d.id} onClick={() => setChosen(d.id)}>
-                  {d.status === 'ready' ? (
-                    <img src={'/api' + path + '/' + d.id + '/image?thumbnail=true'} alt="" />
-                  ) : (
-                    <Layers2 />
-                  )}
-                  <span>
-                    <strong>{d.style}</strong>
-                    <small>
-                      {d.provider === 'mock' ? 'Mock preview' : 'AI concept'} · {d.status} ·{' '}
-                      {new Date(d.created_at * 1000).toLocaleString()}
-                    </small>
-                  </span>
-                  {design?.id === d.id && <Check />}
-                </button>
-              ))}
+          <div className="preview-footer">
+            <Layers2 />
+            <div>
+              <strong>{library ? 'Ready for a design study' : 'Loading designs…'}</strong>
+              <small>Choose a style and renderer to create a visualization.</small>
             </div>
-          ) : (
-            <p className="muted">
-              {library ? 'Your generated studies will appear here.' : 'Loading history…'}
-            </p>
-          )}
+          </div>
         </section>
-      </div>
+      )}
       <aside className="settings">
         <div className="panel-head">
           <h2>Design settings</h2>
@@ -317,6 +283,36 @@ export function DesignStudio({ projectId, initialDesign }: { projectId: string; 
           </p>
         )}
       </aside>
+      <section className="history">
+        <div className="section-head">
+          <h2>
+            Saved designs <span className="count">{library?.designs.length ?? 0}</span>
+          </h2>
+        </div>
+        {library?.designs.length ? (
+          <div className="history-list">
+            {library.designs.map((d) => (
+              <button key={d.id} aria-pressed={design?.id === d.id} onClick={() => setChosen(d.id)}>
+                {d.status === 'ready' ? (
+                  <img src={'/api' + path + '/' + d.id + '/image?thumbnail=true'} alt="" />
+                ) : (
+                  <Layers2 />
+                )}
+                <span>
+                  <strong>{d.style}</strong>
+                  <small>
+                    {d.provider === 'mock' ? 'Mock preview' : 'AI concept'} · {d.status} ·{' '}
+                    {new Date(d.created_at * 1000).toLocaleString()}
+                  </small>
+                </span>
+                {design?.id === d.id && <Check />}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <p className="muted">{library ? 'Your generated studies will appear here.' : 'Loading history…'}</p>
+        )}
+      </section>
     </section>
   )
 }

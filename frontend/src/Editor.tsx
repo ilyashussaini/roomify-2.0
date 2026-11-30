@@ -10,7 +10,7 @@ import {
   SquareDashed,
   ZoomIn,
 } from 'lucide-react'
-import { request, type Project, type Room } from './api'
+import type { Project, Room } from './api'
 
 type Point = { x: number; y: number }
 type Draft = { start: Point; end: Point }
@@ -31,20 +31,22 @@ const message = (error: unknown) => (error instanceof Error ? error.message : 'S
 
 export function Editor({
   project,
-  onSaved,
+  onSave,
+  busy,
   onDirty,
 }: {
   project: Project
-  onSaved: (p: Project) => void
+  onSave: (project: Project, rooms: Room[]) => Promise<void>
+  busy: boolean
   onDirty: (v: boolean) => void
 }) {
-  const [rooms, setRooms] = useState(project.rooms)
+  const [editedRooms, setEditedRooms] = useState<Room[] | null>(null)
+  const rooms = editedRooms ?? project.rooms
+  const dirty = editedRooms !== null
   const [selected, setSelected] = useState<string | null>(project.rooms[0]?.id ?? null)
   const [adding, setAdding] = useState(false)
   const [draft, setDraft] = useState<Draft | null>(null)
   const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [dirty, setDirty] = useState(false)
   const [zoom, setZoom] = useState(1)
   const active = rooms.find((r) => r.id === selected)
   const editable = project.status !== 'queued' && !busy
@@ -52,12 +54,13 @@ export function Editor({
   const mounted = useRef(true)
   useEffect(() => {
     mounted.current = true
-    return () => { mounted.current = false }
+    return () => {
+      mounted.current = false
+    }
   }, [])
 
   function updateRooms(next: Room[]) {
-    setRooms(next)
-    setDirty(true)
+    setEditedRooms(next)
     onDirty(true)
   }
 
@@ -92,23 +95,14 @@ export function Editor({
       setError('Name every room and keep each rectangle inside the plan.')
       return
     }
-    setBusy(true)
     setError('')
     try {
-      const next = await request<Project>('/projects/' + project.id + '/rooms', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ revision: project.revision, rooms }),
-      })
+      await onSave(project, rooms)
       if (!mounted.current) return
-      onSaved(next)
-      setRooms(next.rooms)
-      setDirty(false)
+      setEditedRooms(null)
       onDirty(false)
     } catch (err) {
       if (mounted.current) setError(message(err))
-    } finally {
-      if (mounted.current) setBusy(false)
     }
   }
 
@@ -216,15 +210,17 @@ export function Editor({
         <div className="canvas-status">
           <span role="status">
             <i className={'dot ' + (dirty ? 'queued' : 'ready')} />
-            {project.status === 'queued'
-              ? 'Detecting rooms…'
-              : project.status === 'failed'
-                ? 'Detection failed · manual editing available'
-                : adding
-                  ? 'Drag to draw a room'
-                  : dirty
-                    ? 'Unsaved edits'
-                    : 'All changes saved'}
+            {busy
+              ? 'Saving room edits…'
+              : project.status === 'queued'
+                ? 'Detecting rooms…'
+                : project.status === 'failed'
+                  ? 'Detection failed · manual editing available'
+                  : adding
+                    ? 'Drag to draw a room'
+                    : dirty
+                      ? 'Unsaved edits'
+                      : 'All changes saved'}
           </span>
           <small>
             {project.width} × {project.height} px
