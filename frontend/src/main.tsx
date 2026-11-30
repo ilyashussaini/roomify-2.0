@@ -1,235 +1,366 @@
-import { useEffect, useState, type FormEvent, type PointerEvent } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { request, samplePlan, type Project, type ProjectCard, type Room } from './api'
+import {
+  Box,
+  ChevronRight,
+  FileImage,
+  FolderOpen,
+  GalleryHorizontalEnd,
+  Grid2X2,
+  LayoutDashboard,
+  PanelsTopLeft,
+  Plus,
+  Scan,
+  Upload,
+  Workflow,
+} from 'lucide-react'
+import '@fontsource-variable/dm-sans/wght.css'
+import '@fontsource/instrument-serif/latin-400.css'
 import './style.css'
+import { request, samplePlan, type Project, type ProjectCard } from './api'
+import { Library, type View } from './Library'
+import { Editor } from './Editor'
 import { DesignStudio } from './DesignStudio'
+import { Dialog } from './Dialog'
 
-type Point = { x: number; y: number }
-type Draft = { start: Point; end: Point }
-const geometry = ['x', 'y', 'width', 'height'] as const
-const box = ({ start, end }: Draft) => ({
-  x: Math.min(start.x, end.x), y: Math.min(start.y, end.y),
-  width: Math.abs(start.x - end.x), height: Math.abs(start.y - end.y),
-})
-const position = (room: ReturnType<typeof box>) => ({
-  left: room.x * 100 + '%', top: room.y * 100 + '%',
-  width: room.width * 100 + '%', height: room.height * 100 + '%',
-})
-const message = (error: unknown) => error instanceof Error ? error.message : 'Something went wrong.'
-
-function App() {
-  const [projects, setProjects] = useState<ProjectCard[]>([])
-  const [project, setProject] = useState<Project | null>(null)
-  const [rooms, setRooms] = useState<Room[]>([])
-  const [selected, setSelected] = useState<string | null>(null)
-  const [adding, setAdding] = useState(false)
-  const [draft, setDraft] = useState<Draft | null>(null)
-  const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [dirty, setDirty] = useState(false)
-  const active = rooms.find(room => room.id === selected)
-  const editable = Boolean(project && project.status !== 'queued' && !busy)
-
-  function show(next: Project | null) {
-    setProject(next)
-    setRooms(next?.rooms ?? [])
-    setSelected(null)
-    setAdding(false)
-    setDraft(null)
-    setDirty(false)
+const sections = [
+  { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+  { id: 'projects', label: 'Projects', icon: FolderOpen },
+  { id: 'gallery', label: 'Gallery', icon: GalleryHorizontalEnd },
+] as const
+const readRoute = () => window.location.hash.slice(1) || '/overview'
+const message = (err: unknown) => (err instanceof Error ? err.message : 'Could not complete this request.')
+function initialRecent(): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem('roomify.recent') || '[]')
+    return Array.isArray(v) ? v.filter((id) => typeof id === 'string') : []
+  } catch {
+    return []
   }
-
-  async function refresh() {
-    setProjects(await request<ProjectCard[]>('/projects'))
-  }
-
-  useEffect(() => { void refresh().catch(err => setError(message(err))) }, [])
-
-  useEffect(() => {
-    if (project?.status !== 'queued') return
-    let disposed = false
-    const timer = window.setInterval(async () => {
-      try {
-        const next = await request<Project>('/projects/' + project.id)
-        if (!disposed && next.status !== 'queued') {
-          window.clearInterval(timer)
-          show(next)
-          setProjects(items => items.map(item => item.id === next.id ? next : item))
-        }
-      } catch (err) {
-        if (!disposed) setError(message(err))
-      }
-    }, 1000)
-    return () => { disposed = true; window.clearInterval(timer) }
-  }, [project])
-
-  useEffect(() => {
-    if (!dirty) return
-    function warn(event: BeforeUnloadEvent) {
-      event.preventDefault()
-      event.returnValue = true
-    }
-    window.addEventListener('beforeunload', warn)
-    return () => window.removeEventListener('beforeunload', warn)
-  }, [dirty])
-
-  function canLeave() {
-    return !dirty || window.confirm('Discard unsaved room edits?')
-  }
-
-  async function action(run: () => Promise<void>) {
-    setError('')
-    setBusy(true)
-    try { await run() } catch (err) { setError(message(err)) }
-    finally { setBusy(false) }
-  }
-
-  function upload(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const form = new FormData(event.currentTarget)
-    void action(() => create(form))
-  }
-
-  async function create(form: FormData) {
-    const next = await request<Project>('/projects', { method: 'POST', body: form })
-    show(next)
-    setProjects(items => [...items, next].sort((a, b) => a.name.localeCompare(b.name)))
-  }
-
-  function updateRooms(next: Room[]) {
-    setRooms(next)
-    setDirty(true)
-  }
-
-  function appendRoom(bounds: ReturnType<typeof box>) {
-    const id = crypto.randomUUID()
-    updateRooms([...rooms, { ...bounds, id, name: 'New room' }])
-    setSelected(id)
-    setAdding(false)
-  }
-
-  function point(event: PointerEvent<HTMLDivElement>): Point {
-    const bounds = event.currentTarget.getBoundingClientRect()
-    const clamp = (n: number) => Math.max(0, Math.min(1, n))
-    return { x: clamp((event.clientX - bounds.left) / bounds.width), y: clamp((event.clientY - bounds.top) / bounds.height) }
-  }
-
-  function save() {
-    if (!project) return
-    const invalid = rooms.some(room => !room.name.trim() || room.width <= 0 || room.height <= 0 ||
-      room.x < 0 || room.y < 0 || room.x + room.width > 1.000000001 || room.y + room.height > 1.000000001)
-    if (invalid) {
-      setError('Name every room and keep each rectangle inside the plan.')
-      return
-    }
-    void action(async () => {
-      const next = await request<Project>('/projects/' + project.id + '/rooms', {
-        method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ revision: project.revision, rooms }),
-      })
-      setProject(next)
-      setRooms(next.rooms)
-      setDirty(false)
-    })
-  }
-
-  return (
-    <>
-      <header className="masthead"><div className="brand"><span aria-hidden="true" className="mark">◫</span> Roomify <small>2.0</small></div>
-        <button className="primary" disabled={busy} onClick={() => { if (canLeave()) { setError(''); show(null) } }}>+ New project</button>
-      </header>
-      <main className="workspace">
-        <aside className="panel library">
-          <h2>Projects</h2>
-          {projects.length === 0 && <p className="muted">Saved plans will appear here.</p>}
-          {projects.map(item => <button key={item.id} className="row" aria-current={project?.id === item.id ? 'true' : undefined}
-            disabled={busy} onClick={() => {
-              if (canLeave()) void action(async () => show(await request<Project>('/projects/' + item.id)))
-            }}>{item.name}<span>{item.status === 'queued' ? 'Queued' : '›'}</span></button>)}
-        </aside>
-        <section className="panel stage" aria-label="Floor plan workspace">
-          {error && <p role="alert" className="error">{error}</p>}
-          {project ? <>
-            <div className="flex flex-wrap justify-between items-start gap-3">
-              <div><h1>{project.name}</h1><p className="muted">{project.width} × {project.height} px</p></div>
-              <button className="primary" disabled={!editable || !dirty} onClick={save}>Save edits</button>
-            </div>
-            <div className="board">
-              <div className={'plan ' + (adding ? 'drawing' : '')} style={{ aspectRatio: project.width + '/' + project.height, width: 'min(100%, ' + Math.round(520 * project.width / project.height) + 'px)' }}
-                onPointerDown={event => {
-                  if (!adding || !editable || event.button !== 0) return
-                  const start = point(event)
-                  event.currentTarget.setPointerCapture(event.pointerId)
-                  setDraft({ start, end: start })
-                }}
-                onPointerMove={event => {
-                  if (!event.currentTarget.hasPointerCapture(event.pointerId)) return
-                  const end = point(event)
-                  setDraft(current => current ? { ...current, end } : null)
-                }}
-                onPointerCancel={() => setDraft(null)}
-                onPointerUp={event => {
-                  if (!draft || !event.currentTarget.hasPointerCapture(event.pointerId)) return
-                  const next = box({ start: draft.start, end: point(event) })
-                  if (next.width > 0.01 && next.height > 0.01) appendRoom(next)
-                  setDraft(null)
-                }}>
-                <img src={'/api/projects/' + project.id + '/image'} alt={'Original floor plan for ' + project.name} draggable={false} />
-                {rooms.map((room, index) => <button type="button" className="overlay" key={room.id} style={position(room)}
-                  aria-label={'Select ' + room.name} aria-pressed={selected === room.id} disabled={adding || !editable}
-                  onClick={() => setSelected(room.id)}><span>{index + 1}</span></button>)}
-                {draft && <div className="overlay preview" style={position(box(draft))} />}
-              </div>
-            </div>
-            <p className="muted" role="status">{project.status === 'queued' ? 'Detecting candidate rooms…' :
-              project.status === 'failed' ? 'Detection failed. Add rooms manually.' :
-              adding ? 'Drag a rectangle on the plan.' : dirty ? 'Unsaved edits' : 'All changes saved'}</p>
-            <DesignStudio key={project.id} projectId={project.id} />
-          </> : <div className="welcome">
-            <div className="plan-art" aria-hidden="true"><div /><div /><div /></div>
-            <h1>Open a floor plan</h1>
-            <p className="muted">Upload a PNG or JPEG to detect candidate rooms and adjust their boundaries.</p>
-            <form onSubmit={upload} className="grid gap-3">
-              <label>Project name<input required name="name" placeholder="e.g. Apartment layout" maxLength={100} /></label>
-              <label>Floor plan<input required type="file" name="image" accept="image/png,image/jpeg" /></label>
-              <button className="primary" disabled={busy}>{busy ? 'Working…' : 'Upload floor plan'}</button>
-            </form>
-            <button className="sample" disabled={busy} onClick={() => void action(async () => {
-              const form = new FormData()
-              form.set('name', 'Courtyard sample')
-              form.set('image', await samplePlan())
-              await create(form)
-            })}>Try a sample plan</button>
-          </div>}
-        </section>
-        <aside className="panel inspector">
-          <h2>Rooms {project && <small>{rooms.length}</small>}</h2>
-          {rooms.length === 0 && <p className="muted">{project ? 'No room boundaries yet.' : 'Open a project to edit rooms.'}</p>}
-          {rooms.map((room, index) => <button className="row" aria-pressed={selected === room.id} key={room.id}
-            disabled={!editable} onClick={() => { setAdding(false); setSelected(room.id) }}>
-            <span className="room-index">{index + 1}</span> {room.name}</button>)}
-          {editable && rooms.length < 100 && <div className="mt-4 grid gap-2">
-            <button className="secondary" onClick={() => { setAdding(!adding); setSelected(null) }}>{adding ? 'Cancel drawing' : '+ Draw room'}</button>
-            <button className="secondary" onClick={() => appendRoom({ x: 0.35, y: 0.35, width: 0.3, height: 0.3 })}>Add centered room</button>
-          </div>}
-          {active && <fieldset className="mt-5 grid gap-3" disabled={!editable}>
-            <legend>Edit selected room</legend>
-            <label>Name<input value={active.name} maxLength={80} onChange={event =>
-              updateRooms(rooms.map(room => room.id === active.id ? { ...room, name: event.target.value } : room))} /></label>
-            <div className="grid grid-cols-2 gap-2">
-              {geometry.map(field => <label key={field} className="capitalize">{field} (%)
-                <input type="number" step="any" min="0" max="100" value={Number((active[field] * 100).toFixed(3))}
-                  onChange={event => {
-                    const value = Number(event.target.value) / 100
-                    updateRooms(rooms.map(room => room.id === active.id ? { ...room, [field]: value } : room))
-                  }} /></label>)}
-            </div>
-            <button className="remove" onClick={() => { updateRooms(rooms.filter(room => room.id !== active.id)); setSelected(null) }}>Remove room</button>
-          </fieldset>}
-        </aside>
-      </main>
-    </>
-  )
 }
 
+function App() {
+  const [route, setRoute] = useState(readRoute)
+  const routeRef = useRef(route)
+  const dirty = useRef(false)
+  const [projects, setProjects] = useState<ProjectCard[]>([])
+  const [loaded, setLoaded] = useState(false)
+  const [recent, setRecent] = useState(initialRecent)
+  const [project, setProject] = useState<Project | null>(null)
+  const [error, setError] = useState('')
+  const [attempt, retry] = useState(0)
+  const [upload, setUpload] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [file, setFile] = useState<File | null>(null)
+  const [name, setName] = useState('')
+  const [formError, setFormError] = useState('')
+  const [, section, id, designId] = route.split('/')
+  const inProject = (section === 'editor' || section === 'studio') && !!id
+  const page: View = section === 'projects' || section === 'gallery' ? section : 'overview'
+  const current = inProject && project?.id === id ? project : null
+
+  useEffect(() => {
+    const change = () => {
+      const next = readRoute()
+      if (next === routeRef.current) return
+      if (dirty.current && !window.confirm('Discard unsaved room edits?')) {
+        window.history.replaceState(null, '', '#' + routeRef.current)
+        return
+      }
+      dirty.current = false
+      if (next.split('/')[2] !== routeRef.current.split('/')[2]) setProject(null)
+      routeRef.current = next
+      setRoute(next)
+      setError('')
+      window.scrollTo(0, 0)
+    }
+    function before(event: BeforeUnloadEvent) {
+      if (dirty.current) {
+        event.preventDefault()
+        event.returnValue = true
+      }
+    }
+    window.addEventListener('hashchange', change)
+    window.addEventListener('beforeunload', before)
+    return () => {
+      window.removeEventListener('hashchange', change)
+      window.removeEventListener('beforeunload', before)
+    }
+  }, [])
+  useEffect(() => {
+    const controller = new AbortController()
+    request<ProjectCard[]>('/projects', { signal: controller.signal })
+      .then((items) => {
+        setProjects(items)
+        setLoaded(true)
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) setError(message(err))
+      })
+    return () => controller.abort()
+  }, [attempt])
+  useEffect(() => {
+    if (!inProject) return
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout>
+    async function load() {
+      try {
+        const p = await request<Project>('/projects/' + id, { signal: controller.signal })
+        if (controller.signal.aborted) return
+        setProject(p)
+        setProjects((prev) => prev.map((item) => (item.id === id ? p : item)))
+        setError('')
+        if (p.status === 'queued') timer = setTimeout(load, 1000)
+      } catch (err) {
+        if (!controller.signal.aborted) setError(message(err))
+      }
+    }
+    void load()
+    setRecent((prev) => {
+      const next = [id, ...prev.filter((key) => key !== id)].slice(0, 50)
+      try {
+        localStorage.setItem('roomify.recent', JSON.stringify(next))
+      } catch {
+        /* Browser storage is optional. */
+      }
+      return next
+    })
+    return () => {
+      controller.abort()
+      clearTimeout(timer)
+    }
+  }, [id, inProject, attempt])
+  useEffect(() => {
+    document.title =
+      (current?.name ?? (inProject ? 'Project' : sections.find((s) => s.id === page)?.label)) + ' · Roomify'
+  }, [current, inProject, page])
+  const go = (next: string) => {
+    window.location.hash = next
+  }
+  function openUpload() {
+    setFile(null)
+    setName('')
+    setFormError('')
+    setUpload(true)
+  }
+  async function create(sample = false) {
+    if (busy || (!sample && !file)) return
+    if (dirty.current && !window.confirm('Discard unsaved room edits and open a new project?')) return
+    setBusy(true)
+    setFormError('')
+    setError('')
+    try {
+      const data = new FormData()
+      data.set('name', sample ? 'Courtyard House' : name.trim())
+      data.set('image', sample ? await samplePlan() : file!)
+      const p = await request<Project>('/projects', { method: 'POST', body: data })
+      setProjects((prev) => [...prev, p])
+      setProject(p)
+      setUpload(false)
+      dirty.current = false
+      go('/editor/' + p.id)
+    } catch (err) {
+      if (sample) setError(message(err))
+      else setFormError(message(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+  function chooseFile(next: File | undefined) {
+    if (!next) return
+    setFile(next)
+    if (!name.trim())
+      setName(
+        next.name
+          .replace(/\.[^.]+$/, '')
+          .replace(/[-_]/g, ' ')
+          .slice(0, 100),
+      )
+  }
+  const title = inProject ? 'Projects' : sections.find((s) => s.id === page)?.label
+  return (
+    <div className="shell">
+      <a
+        href="#content"
+        className="skip"
+        onClick={(e) => {
+          e.preventDefault()
+          document.getElementById('content')?.focus()
+        }}
+      >
+        Skip to content
+      </a>
+      <aside className="rail">
+        <a className="wordmark" href="#/overview" aria-label="Roomify overview">
+          <img src="/roomify.svg" alt="" />
+          <span>Roomify</span>
+        </a>
+        <nav aria-label="Workspace navigation">
+          {sections.map(({ id: key, label, icon: Icon }) => (
+            <a
+              key={key}
+              href={'#/' + key}
+              aria-current={(inProject ? key === 'projects' : key === page) ? 'page' : undefined}
+            >
+              <Icon />
+              {label}
+            </a>
+          ))}
+        </nav>
+        <div className="rail-foot">
+          <span className="workspace-icon">
+            <Box />
+          </span>
+          <div>
+            Design workspace<small>Roomify 2.0</small>
+          </div>
+        </div>
+      </aside>
+      <div className="main-wrap">
+        <header className="topbar">
+          <div className="crumb">
+            <PanelsTopLeft />
+            <span>Workspace</span>
+            <ChevronRight />
+            {inProject ? <a href="#/projects">{title}</a> : <strong>{title}</strong>}
+            {inProject && (
+              <>
+                <ChevronRight />
+                <strong>{section === 'studio' ? 'Design studio' : 'Editor'}</strong>
+              </>
+            )}
+          </div>
+          <button className="primary" disabled={busy} onClick={openUpload}>
+            <Plus />
+            New project
+          </button>
+        </header>
+        <main id="content" tabIndex={-1}>
+          {error && (
+            <div className="error" role="alert">
+              {error}{' '}
+              <button
+                onClick={() => {
+                  setError('')
+                  retry((n) => n + 1)
+                }}
+              >
+                Retry
+              </button>
+            </div>
+          )}
+          {inProject ? (
+            current ? (
+              <>
+                <header className="page-head project-head">
+                  <div>
+                    <h1>{current.name}</h1>
+                    <p>
+                      <FileImage />
+                      {current.width} × {current.height} px <b>·</b> {current.rooms.length} saved rooms
+                    </p>
+                  </div>
+                </header>
+                <nav className="project-tabs" aria-label="Project tools">
+                  <a aria-current={section === 'editor' ? 'page' : undefined} href={'#/editor/' + id}>
+                    <Scan />
+                    Floor plan
+                  </a>
+                  <a aria-current={section === 'studio' ? 'page' : undefined} href={'#/studio/' + id}>
+                    <Workflow />
+                    Design studio
+                  </a>
+                </nav>
+                {section === 'studio' ? (
+                  <DesignStudio key={id + (designId ?? '')} projectId={id} initialDesign={designId} />
+                ) : (
+                  <Editor
+                    key={id + current.status}
+                    project={current}
+                    onSaved={setProject}
+                    onDirty={(v) => {
+                      dirty.current = v
+                    }}
+                  />
+                )}
+              </>
+            ) : (
+              !error && (
+                <div className="skeleton" role="status">
+                  Opening project…
+                </div>
+              )
+            )
+          ) : (
+            <Library
+              key={page}
+              view={page}
+              projects={projects}
+              loaded={loaded}
+              recent={recent}
+              busy={busy}
+              create={openUpload}
+              sample={() => void create(true)}
+              open={(projectId, d) => go(d ? '/studio/' + projectId + '/' + d : '/editor/' + projectId)}
+              navigate={(v) => go('/' + v)}
+            />
+          )}
+        </main>
+      </div>
+      {upload && (
+        <Dialog
+          title="Create a project"
+          close={() => {
+            if (!busy) setUpload(false)
+          }}
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              void create()
+            }}
+          >
+            <label
+              className="file-drop"
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault()
+                chooseFile(e.dataTransfer.files[0])
+              }}
+            >
+              <Upload />
+              <strong>{file ? file.name : 'Choose a floor plan'}</strong>
+              <small>{file ? 'Select another image' : 'Drop a PNG or JPEG here, or browse files'}</small>
+              <input
+                aria-label="Floor plan file"
+                type="file"
+                accept="image/png,image/jpeg"
+                onChange={(e) => chooseFile(e.target.files?.[0])}
+              />
+            </label>
+            <label>
+              Project name
+              <input
+                required
+                maxLength={100}
+                value={name}
+                placeholder="e.g. Courtyard House"
+                onChange={(e) => setName(e.target.value)}
+              />
+            </label>
+            {formError && (
+              <p className="error" role="alert">
+                {formError}
+              </p>
+            )}
+            <button disabled={busy || !file || !name.trim()} className="primary">
+              <Grid2X2 />
+              {busy ? 'Creating project…' : 'Create project'}
+            </button>
+          </form>
+        </Dialog>
+      )}
+    </div>
+  )
+}
 createRoot(document.getElementById('root')!).render(<App />)

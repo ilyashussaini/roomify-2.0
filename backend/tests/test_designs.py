@@ -274,3 +274,23 @@ def test_concurrent_postgres_submissions_and_claims(store, monkeypatch):
         assert claimed.result()
     job, = main.list_designs("p")["designs"]
     assert job["status"] == "ready" and job["attempts"] == 1
+
+
+def test_gallery_pages_and_thumbnails(store):
+    with TestClient(main.app) as client:
+        for _ in range(3):
+            main.queue_design("p", main.DesignRequest(style="Modern", provider="mock"))
+            assert render.process_design(store)
+        main.queue_design("p", main.DesignRequest(style="Modern", provider="mock"))
+        first = client.get("/api/gallery?limit=2").json()
+        second = client.get("/api/gallery?limit=2&offset=2").json()
+        assert first["more"] and not second["more"]
+        rows = first["designs"] + second["designs"]
+        assert len({r["id"] for r in rows}) == 3
+        assert all(r["project_name"] == "Plan" and r["provider"] == "mock" for r in rows)
+        for path in ("/api/projects/p/image", f"/api/projects/p/designs/{rows[0]['id']}/image"):
+            thumb = client.get(path, params={"thumbnail": True})
+            assert thumb.headers["content-type"] == "image/webp"
+            with Image.open(BytesIO(thumb.content)) as image:
+                assert image.width <= 560 and image.height <= 360
+            assert client.get(path).headers["content-type"] == "image/png"

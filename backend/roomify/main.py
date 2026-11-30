@@ -1,10 +1,11 @@
 from contextlib import asynccontextmanager
+from io import BytesIO
 import os
 import time
 from typing import Literal, get_args
 from uuid import uuid4
 
-from fastapi import FastAPI, File, Form, HTTPException, Response, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from PIL import Image
 from pydantic import BaseModel, Field, model_validator
@@ -74,7 +75,7 @@ def health():
 @app.get("/api/projects")
 def list_projects():
     with Session() as session:
-        rows = session.execute(select(Project.id, Project.name, Project.status).order_by(Project.name, Project.id))
+        rows = session.execute(select(Project.id, Project.name, Project.status, Project.width, Project.height).order_by(Project.name, Project.id))
         return [dict(row) for row in rows.mappings()]
 
 
@@ -106,10 +107,20 @@ def get_project(project_id: str):
         return project_data(require_project(session, project_id))
 
 
+def image_response(png: bytes, thumbnail: bool):
+    if thumbnail:
+        with Image.open(BytesIO(png)) as image:
+            image.thumbnail((560, 360), Image.Resampling.LANCZOS)
+            out = BytesIO()
+            image.convert("RGB").save(out, "WEBP", quality=85)
+        return Response(out.getvalue(), media_type="image/webp", headers={"Cache-Control": "private, max-age=86400"})
+    return Response(png, media_type="image/png")
+
+
 @app.get("/api/projects/{project_id}/image")
-def get_image(project_id: str):
+def get_image(project_id: str, thumbnail: bool = False):
     with Session() as session:
-        return Response(require_project(session, project_id).image, media_type="image/png")
+        return image_response(require_project(session, project_id).image, thumbnail)
 
 
 @app.put("/api/projects/{project_id}/rooms")
@@ -177,11 +188,21 @@ def queue_design(project_id: str, body: DesignRequest):
 
 
 @app.get("/api/projects/{project_id}/designs/{design_id}/image")
-def design_image(project_id: str, design_id: str):
+def design_image(project_id: str, design_id: str, thumbnail: bool = False):
     with Session() as session:
         job = session.get(Design, design_id)
         if not job or job.project_id != project_id:
             raise HTTPException(404, "Design not found.")
         if job.status != "ready":
             raise HTTPException(409, "The design image is unavailable.")
-        return Response(job.image, media_type="image/png")
+        return image_response(job.image, thumbnail)
+
+@app.get("/api/gallery")
+def gallery(limit: int = Query(24, ge=1, le=60), offset: int = Query(0, ge=0)):
+    with Session() as session:
+        rows = session.execute(select(Design.id, Design.project_id, Project.name.label("project_name"),
+                                      Design.style, Design.provider, Design.created_at)
+                               .join(Project).outerjoin(DesignRun).where(Design.status == "ready")
+                               .order_by(Design.created_at.desc(), DesignRun.submitted_at.desc().nulls_last(),
+                                         Design.id.desc()).offset(offset).limit(limit + 1)).mappings().all()
+        return {"designs": [dict(row) for row in rows[:limit]], "more": len(rows) > limit}

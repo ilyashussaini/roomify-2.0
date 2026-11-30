@@ -19,7 +19,7 @@ Roomify depends on the projects below. Each dependency remains under its own lic
 | pytest and HTTPX | [pytest-dev/pytest](https://github.com/pytest-dev/pytest), [encode/httpx](https://github.com/encode/httpx) | MIT, BSD-3-Clause |
 | Nginx | [nginx/nginx](https://github.com/nginx/nginx) | BSD-2-Clause |
 
-The images in the application are user uploads or the built-in original sample. The interface uses system fonts.
+The interface bundles DM Sans and Instrument Serif under the SIL Open Font License and Lucide icons under the ISC and MIT licenses. The original notices ship with the frontend. The scale model, four style-reference illustrations and sample geometry were created for Roomify. Project cards and gallery thumbnails are derived from stored images. The example screenshots use the archival plans credited below.
 
 ## Archival floor plans
 
