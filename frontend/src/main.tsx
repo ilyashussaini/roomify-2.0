@@ -50,7 +50,7 @@ function App() {
   const [project, setProject] = useState<Project | null>(null)
   const [listError, setListError] = useState('')
   const [detailError, setDetailError] = useState('')
-  const [sampleError, setSampleError] = useState('')
+  const [sampleFailure, setSampleFailure] = useState<{ message: string; image?: File } | null>(null)
   const [listAttempt, retryList] = useState(0)
   const [detailAttempt, retryDetail] = useState(0)
   const [saving, setSaving] = useState<Set<string>>(() => new Set())
@@ -86,7 +86,7 @@ function App() {
       setRoute(next)
       setUpload(false)
       setDetailError('')
-      setSampleError('')
+      setSampleFailure(null)
       window.scrollTo(0, 0)
     }
     function before(event: BeforeUnloadEvent) {
@@ -160,17 +160,19 @@ function App() {
     setFormError('')
     setUpload(true)
   }
-  async function create(sample = false) {
+  async function create(sample = false, retryImage?: File) {
     if (busy || (!sample && !file)) return
     if (dirty.current && !window.confirm('Discard unsaved room edits and open a new project?')) return
+    let image = sample ? retryImage : file
     const origin = navigationVersion.current
     setBusy(true)
     setFormError('')
-    setSampleError('')
+    setSampleFailure(null)
     try {
+      image ??= await samplePlan()
       const data = new FormData()
       data.set('name', sample ? 'Courtyard House' : name.trim())
-      data.set('image', sample ? await samplePlan() : file!)
+      data.set('image', image)
       const p = await request<Project>('/projects', { method: 'POST', body: data })
       setProjects((prev) => (prev.some((item) => item.id === p.id) ? prev : [...prev, p]))
       if (origin !== navigationVersion.current || readRoute() !== routeRef.current) return
@@ -179,7 +181,7 @@ function App() {
       go('/editor/' + p.id)
     } catch (err) {
       if (origin === navigationVersion.current) {
-        if (sample) setSampleError(message(err))
+        if (sample) setSampleFailure({ message: message(err), image: image ?? undefined })
         else setFormError(message(err))
       }
     } finally {
@@ -301,10 +303,10 @@ function App() {
               </button>
             </div>
           )}
-          {!inProject && sampleError && (
+          {!inProject && sampleFailure && (
             <div className="error" role="alert">
-              {sampleError}{' '}
-              <button disabled={busy} onClick={() => void create(true)}>
+              {sampleFailure.message}{' '}
+              <button disabled={busy} onClick={() => void create(true, sampleFailure.image)}>
                 Retry
               </button>
             </div>

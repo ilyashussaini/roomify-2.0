@@ -288,7 +288,20 @@ test('retry resubmits a failed sample creation', async ({ page }) => {
   await page.goto('/')
   await page.getByRole('button', { name: 'Try sample plan' }).click()
   await expect(page.getByRole('alert')).toContainText('Sample unavailable')
-  await page.getByRole('button', { name: 'Retry', exact: true }).click()
+  // The retry should only repeat the failed upload. The original PNG is already available.
+  await page.evaluate(() => {
+    HTMLCanvasElement.prototype.toBlob = () => {
+      throw new Error('Sample encoded twice')
+    }
+  })
+  const [retried] = await Promise.all([
+    page.waitForResponse(
+      (response) => response.url().endsWith('/api/projects') && response.request().method() === 'POST',
+    ),
+    page.getByRole('button', { name: 'Retry', exact: true }).click(),
+  ])
+  expect(retried.status()).toBe(201)
+  await expect(page).toHaveURL(/#\/editor\/sample$/)
   await expect(page.getByRole('heading', { name: 'Room inspector' })).toBeVisible()
   expect({ posts, lists }).toEqual({ posts: 2, lists: 1 })
 })
