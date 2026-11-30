@@ -228,7 +228,7 @@ export function Library({
                 </p>
               </div>
               {!query && (
-                <button className="outline" onClick={create}>
+                <button className="outline" disabled={busy} onClick={create}>
                   <Plus />
                   New project
                 </button>

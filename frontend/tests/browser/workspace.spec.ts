@@ -187,6 +187,44 @@ function gate() {
 
 const sample = { ...original, id: 'sample', name: 'Courtyard House' }
 
+test('empty library blocks new uploads until sample creation finishes', async ({ page }) => {
+  await workspace(page, true)
+  const started = gate()
+  const finish = gate()
+  await page.route('**/api/projects', async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback()
+    started.release()
+    await finish.promise
+    await route.fulfill({ status: 201, json: sample })
+  })
+  await page.route('**/api/projects/sample', (route) => route.fulfill({ json: sample }))
+  await page.goto('/')
+
+  const emptyNewProject = page.getByRole('main').getByRole('button', { name: 'New project', exact: true })
+  const headerNewProject = page.getByRole('banner').getByRole('button', { name: 'New project', exact: true })
+  await expect(emptyNewProject).toBeEnabled()
+  await page.getByRole('button', { name: 'Try sample plan' }).click()
+  await started.promise
+  try {
+    await expect(headerNewProject).toBeDisabled()
+    await expect(emptyNewProject).toBeDisabled()
+    // Send a pointer click while the POST is held instead of waiting for the button to become enabled.
+    await emptyNewProject.click({ force: true })
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+  } finally {
+    finish.release()
+  }
+
+  await expect(page).toHaveURL(/#\/editor\/sample$/)
+  await expect(page.getByRole('heading', { name: sample.name, exact: true })).toBeVisible()
+  await page.getByRole('link', { name: 'Overview', exact: true }).click()
+  await expect(page.getByRole('button', { name: /Editable Courtyard House/ })).toBeVisible()
+  await headerNewProject.click()
+  const form = page.getByRole('dialog', { name: 'Create a project' })
+  await form.getByLabel('Project name', { exact: true }).fill('Next project')
+  await expect(form.getByLabel('Project name', { exact: true })).toHaveValue('Next project')
+})
+
 test('late sample creation keeps the active draft and its navigation warning', async ({ page }) => {
   await workspace(page)
   const started = gate()
@@ -270,7 +308,7 @@ for (const reopen of ['after completion', 'before completion']) {
 }
 
 test('retry resubmits a failed sample creation', async ({ page }) => {
-  await workspace(page)
+  await workspace(page, true)
   let posts = 0,
     lists = 0
   await page.route('**/api/projects', (route) => {
@@ -288,6 +326,9 @@ test('retry resubmits a failed sample creation', async ({ page }) => {
   await page.goto('/')
   await page.getByRole('button', { name: 'Try sample plan' }).click()
   await expect(page.getByRole('alert')).toContainText('Sample unavailable')
+  // A failed creation leaves the library empty and restores its upload entry point.
+  await page.getByRole('main').getByRole('button', { name: 'New project', exact: true }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Close dialog' }).click()
   // The retry should only repeat the failed upload. The original PNG is already available.
   await page.evaluate(() => {
     HTMLCanvasElement.prototype.toBlob = () => {

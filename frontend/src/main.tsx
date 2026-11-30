@@ -155,6 +155,7 @@ function App() {
     window.location.hash = next
   }
   function openUpload() {
+    if (busy) return
     setFile(null)
     setName('')
     setFormError('')
