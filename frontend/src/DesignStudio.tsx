@@ -1,12 +1,39 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { request } from './api'
+import {
+  AlertCircle,
+  Check,
+  Columns2,
+  Image as ImageIcon,
+  Layers2,
+  LoaderCircle,
+  Play,
+  SlidersHorizontal,
+  Sun,
+  SwatchBook,
+} from 'lucide-react'
+import { ImageCompare } from './Compare'
 
 type Design = {
-  id: string; style: string; provider: string; model: string
-  lighting: string; floor_finish: string; attempts: number; retry_at: number | null
-  status: 'queued' | 'running' | 'ready' | 'failed'; error: string | null; created_at: number
+  id: string
+  style: string
+  provider: string
+  model: string
+  lighting: string
+  floor_finish: string
+  attempts: number
+  retry_at: number | null
+  status: 'queued' | 'running' | 'ready' | 'failed'
+  error: string | null
+  created_at: number
 }
-type Library = { live: boolean; styles: string[]; lighting: string[]; floor_finishes: string[]; designs: Design[] }
+type Library = {
+  live: boolean
+  styles: string[]
+  lighting: string[]
+  floor_finishes: string[]
+  designs: Design[]
+}
 
 function jobMessage(design: Design) {
   if (design.retry_at) {
@@ -20,24 +47,71 @@ function jobMessage(design: Design) {
 
 export function Comparison({ projectId, design }: { projectId: string; design: Design }) {
   const path = '/api/projects/' + projectId
-  return <div className="compare">
-    <figure><figcaption>Source plan</figcaption><img src={path + '/image'} alt="Uploaded floor plan" /></figure>
-    <figure><figcaption>{design.style} · {design.provider === 'mock' ? 'Mock preview' : 'AI concept'}</figcaption>
-      {design.status === 'ready'
-        ? <img src={path + '/designs/' + design.id + '/image'} alt={design.style + ' architectural visualization'} />
-        : <p role="status">{jobMessage(design)}</p>}
-    </figure>
-  </div>
+  const [pair, setPair] = useState(false)
+  const output = design.provider === 'mock' ? 'Mock preview' : 'AI concept'
+  const before = { src: path + '/image', label: 'Source plan', alt: 'Uploaded floor plan' }
+  return (
+    <section className="preview-panel">
+      <header className="panel-head">
+        <h2>Design comparison</h2>
+        {design.status === 'ready' && (
+          <div className="segmented">
+            <button aria-label="Comparison slider" aria-pressed={!pair} onClick={() => setPair(false)}>
+              <SlidersHorizontal />
+            </button>
+            <button aria-label="Side by side" aria-pressed={pair} onClick={() => setPair(true)}>
+              <Columns2 />
+            </button>
+          </div>
+        )}
+      </header>
+      {design.status === 'ready' ? (
+        <ImageCompare
+          before={before}
+          after={{
+            src: path + '/designs/' + design.id + '/image',
+            label: output,
+            alt: design.style + ' architectural visualization',
+          }}
+          sideBySide={pair}
+        />
+      ) : (
+        <div className="source-stage">
+          <img src={before.src} alt={before.alt} />
+          <span className="image-label left">Source plan</span>
+        </div>
+      )}
+      <div className="preview-footer">
+        {design.status === 'ready' ? (
+          <>
+            <Layers2 />
+            <div>
+              <strong>{design.style} study</strong>
+              <small>
+                {output} · {design.lighting} · {design.floor_finish}
+              </small>
+            </div>
+          </>
+        ) : (
+          <p role="status">
+            {design.status === 'failed' ? <AlertCircle /> : <LoaderCircle className="spin" />}
+            {jobMessage(design)}
+          </p>
+        )}
+      </div>
+    </section>
+  )
 }
 
-export function DesignStudio({ projectId }: { projectId: string }) {
+export function DesignStudio({ projectId, initialDesign }: { projectId: string; initialDesign?: string }) {
   const path = '/projects/' + projectId + '/designs'
   const [library, setLibrary] = useState<Library>()
   const [style, setStyle] = useState('Modern')
   const [lighting, setLighting] = useState('Daylight')
   const [floorFinish, setFloorFinish] = useState('Style palette')
   const [live, setLive] = useState(false)
-  const [chosen, setChosen] = useState('')
+  const restoreDesign = useRef(initialDesign)
+  const [chosen, setChosen] = useState(initialDesign ?? '')
   const [busy, setBusy] = useState(false)
   const [version, reload] = useState(0)
   const [error, setError] = useState('')
@@ -49,16 +123,31 @@ export function DesignStudio({ projectId }: { projectId: string }) {
       try {
         const next = await request<Library>(path)
         if (!active) return
+        if (restoreDesign.current) {
+          const saved = next.designs.find((entry) => entry.id === restoreDesign.current)
+          if (saved) {
+            setStyle(saved.style)
+            setLighting(saved.lighting)
+            setFloorFinish(saved.floor_finish)
+          }
+          restoreDesign.current = undefined
+        }
         setLibrary(next)
-        if (next.designs.some(d => ['queued', 'running'].includes(d.status))) timer = setTimeout(load, 1500)
+        if (next.designs.some((d) => ['queued', 'running'].includes(d.status))) timer = setTimeout(load, 1500)
       } catch {
-        if (active) { setLoadError('Could not load designs. Retrying…'); timer = setTimeout(load, 3000) }
+        if (active) {
+          setLoadError('Could not load designs. Retrying…')
+          timer = setTimeout(load, 3000)
+        }
         return
       }
       if (active) setLoadError('')
     }
     void load()
-    return () => { active = false; clearTimeout(timer) }
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
   }, [path, version])
 
   const useOpenAI = live && library?.live === true
@@ -67,44 +156,163 @@ export function DesignStudio({ projectId }: { projectId: string }) {
     setBusy(true)
     setError('')
     try {
-      const next = await request<Design>(path, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ style, lighting, floor_finish: floorFinish, provider: useOpenAI ? 'openai' : 'mock' }) })
-      setLibrary(current => current && ({ ...current, designs: [next, ...current.designs] }))
+      const next = await request<Design>(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          style,
+          lighting,
+          floor_finish: floorFinish,
+          provider: useOpenAI ? 'openai' : 'mock',
+        }),
+      })
+      setLibrary((current) => current && { ...current, designs: [next, ...current.designs] })
       setChosen(next.id)
-    } catch (err) { setError(err instanceof Error ? err.message : 'Generation failed.') }
-    finally { setBusy(false); reload(value => value + 1) }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Generation failed.')
+    } finally {
+      setBusy(false)
+      reload((value) => value + 1)
+    }
   }
-  const design = library?.designs.find(d => d.id === chosen) ?? library?.designs[0]
-  const pending = library?.designs.some(d => ['queued', 'running'].includes(d.status))
+  const design = library?.designs.find((d) => d.id === chosen) ?? library?.designs[0]
+  const pending = library?.designs.some((d) => ['queued', 'running'].includes(d.status))
   const action = design ? 'Regenerate' : 'Generate'
   const generateLabel = useOpenAI ? action + ' with OpenAI' : action + ' mock preview'
-  return <section className="studio" aria-label="Architectural visualization">
-    <h2>Design studio</h2>
-    <div className="studio-controls">
-      <label>Design style<select value={style} onChange={e => setStyle(e.target.value)}>
-        {(library?.styles ?? ['Modern']).map(s => <option key={s}>{s}</option>)}</select></label>
-      <label>Lighting<select value={lighting} onChange={e => setLighting(e.target.value)}>
-        {(library?.lighting ?? ['Daylight']).map(value => <option key={value}>{value}</option>)}</select></label>
-      <label>Floor finish<select value={floorFinish} onChange={e => setFloorFinish(e.target.value)}>
-        {(library?.floor_finishes ?? ['Style palette']).map(value => <option key={value}>{value}</option>)}</select></label>
-      <label>Renderer<select value={useOpenAI ? 'openai' : 'mock'} onChange={e => setLive(e.target.value === 'openai')}>
-        <option value="mock">Local mock</option>{library?.live && <option value="openai">OpenAI</option>}</select></label>
-      <button className="primary" disabled={busy || !library || pending} onClick={generate}>
-        {pending ? 'Generation in progress' : generateLabel}</button>
-    </div>
-    {useOpenAI && <p className="muted">Generating sends this plan to OpenAI and uses your API balance. The concept may differ from the plan.</p>}
-    {(error || loadError) && <p role="alert" className="error">{error || loadError}</p>}
-    {design && <>
-      <Comparison projectId={projectId} design={design} />
-      <label>Saved designs<select value={design.id} onChange={e => setChosen(e.target.value)}>
-        {library?.designs.map(d => <option key={d.id} value={d.id}>{d.style} · {d.provider} · {new Date(d.created_at * 1000).toLocaleString()} · {d.status}</option>)}
-      </select></label>
-      <div className="saved-settings">
-        <span>{design.lighting} · {design.floor_finish}</span>
-        <button className="secondary" onClick={() => {
-          setStyle(design.style); setLighting(design.lighting); setFloorFinish(design.floor_finish)
-        }}>Reuse design settings</button>
-      </div>
-    </>}
-  </section>
+  return (
+    <section className="studio-layout" aria-label="Architectural visualization">
+      {design ? (
+        <Comparison projectId={projectId} design={design} />
+      ) : (
+        <section className="preview-panel">
+          <header className="panel-head">
+            <h2>Plan reference</h2>
+            <ImageIcon />
+          </header>
+          <div className="source-stage">
+            <img src={'/api/projects/' + projectId + '/image'} alt="Uploaded floor plan" />
+            <span className="image-label left">Source plan</span>
+          </div>
+          <div className="preview-footer">
+            <Layers2 />
+            <div>
+              <strong>{library ? 'Ready for a design study' : 'Loading designs…'}</strong>
+              <small>Choose a style and renderer to create a visualization.</small>
+            </div>
+          </div>
+        </section>
+      )}
+      <aside className="settings">
+        <div className="panel-head">
+          <h2>Design settings</h2>
+          <SlidersHorizontal />
+        </div>
+        <fieldset className="style-options">
+          <legend>Style references</legend>
+          <div className="style-grid">
+            {(library?.styles ?? ['Modern', 'Scandinavian', 'Minimalist', 'Industrial']).map((s) => (
+              <button key={s} aria-pressed={style === s} onClick={() => setStyle(s)}>
+                <img src={'/references/' + s.toLowerCase() + '.webp'} alt="" />
+                <span>
+                  {s}
+                  {style === s && <Check />}
+                </span>
+              </button>
+            ))}
+          </div>
+        </fieldset>
+        <label>
+          <span>
+            <Sun />
+            Lighting
+          </span>
+          <select value={lighting} onChange={(e) => setLighting(e.target.value)}>
+            {(library?.lighting ?? ['Daylight']).map((value) => (
+              <option key={value}>{value}</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <span>
+            <SwatchBook />
+            Floor finish
+          </span>
+          <select value={floorFinish} onChange={(e) => setFloorFinish(e.target.value)}>
+            {(library?.floor_finishes ?? ['Style palette']).map((value) => (
+              <option key={value}>{value}</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <span>
+            <Layers2 />
+            Renderer
+          </span>
+          <select
+            value={useOpenAI ? 'openai' : 'mock'}
+            onChange={(e) => setLive(e.target.value === 'openai')}
+          >
+            <option value="mock">Local mock</option>
+            {library?.live && <option value="openai">OpenAI</option>}
+          </select>
+        </label>
+        <p className="hint">
+          {useOpenAI
+            ? 'This sends your plan to OpenAI and uses your API balance. Geometry can vary.'
+            : 'Free schematic rendering of your floor plan.'}
+        </p>
+        <button className="primary generate" disabled={busy || !library || pending} onClick={generate}>
+          {pending ? <LoaderCircle className="spin" /> : <Play />}
+          {pending ? 'Generation in progress' : generateLabel}
+        </button>
+        {design && (
+          <button
+            className="text-btn reuse"
+            onClick={() => {
+              setStyle(design.style)
+              setLighting(design.lighting)
+              setFloorFinish(design.floor_finish)
+            }}
+          >
+            Reuse selected design settings
+          </button>
+        )}
+        {(error || loadError) && (
+          <p role="alert" className="error">
+            {error || loadError}
+          </p>
+        )}
+      </aside>
+      <section className="history">
+        <div className="section-head">
+          <h2>
+            Saved designs <span className="count">{library?.designs.length ?? 0}</span>
+          </h2>
+        </div>
+        {library?.designs.length ? (
+          <div className="history-list">
+            {library.designs.map((d) => (
+              <button key={d.id} aria-pressed={design?.id === d.id} onClick={() => setChosen(d.id)}>
+                {d.status === 'ready' ? (
+                  <img src={'/api' + path + '/' + d.id + '/image?thumbnail=true'} alt="" />
+                ) : (
+                  <Layers2 />
+                )}
+                <span>
+                  <strong>{d.style}</strong>
+                  <small>
+                    {d.provider === 'mock' ? 'Mock preview' : 'AI concept'} · {d.status} ·{' '}
+                    {new Date(d.created_at * 1000).toLocaleString()}
+                  </small>
+                </span>
+                {design?.id === d.id && <Check />}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <p className="muted">{library ? 'Your generated studies will appear here.' : 'Loading history…'}</p>
+        )}
+      </section>
+    </section>
+  )
 }

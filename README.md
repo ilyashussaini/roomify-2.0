@@ -2,6 +2,19 @@
 
 Roomify turns a raster floor plan into an editable set of room rectangles. Upload a PNG or JPEG, review the candidate rooms, correct their names and boundaries, and reopen the project later. The built-in Courtyard sample is generated from original geometry and can be used without supplying an image.
 
+![Roomify workspace with floor-plan thumbnails and saved mock studies](docs/screenshots/overview.webp)
+
+## Explore the workspace
+
+- **Overview and Projects** show thumbnails of uploaded plans. Choose **New project** to upload, or **Try sample plan** for a three-room starting point. Recently opened projects are ordered per browser.
+- **Floor plan** opens the canvas and inspector. Select a numbered overlay, zoom, draw a room, or edit its bounds and save. The project URL reopens the editor after a refresh.
+- **Design studio** offers four illustrated style references, material and lighting controls, job status, and saved studies. Drag the comparison handle or use the arrow keys. The side-by-side view shows both complete images.
+- **Gallery** shows completed studies across the shared workspace. Open a card to revisit that exact design, or choose **Compare designs** and select two.
+
+The architectural model and style references are original illustrations rendered locally in Blender. The screenshots show the sample and archival plans with their actual schematic mock outputs. The gallery displays the renderer used for each saved study.
+
+[Editor](docs/screenshots/editor.webp) · [Design studio](docs/screenshots/studio.webp) · [Gallery](docs/screenshots/gallery.webp) · [Compare saved designs](docs/screenshots/gallery-comparison.webp) · [Tablet overview](docs/screenshots/tablet-overview.webp) · [Phone overview](docs/screenshots/mobile-overview.webp) · [Phone editor](docs/screenshots/mobile-editor.webp) · [Phone studio](docs/screenshots/mobile-studio.webp) · [Phone gallery](docs/screenshots/mobile-gallery.webp)
+
 ## Run locally
 
 Install Docker with the Compose plugin. Copy `.env.example` to `.env` and set a private database password. For an existing volume use its current password. Changing this file alone does not rotate the PostgreSQL role password. Then run from the repository root.
@@ -10,7 +23,7 @@ Install Docker with the Compose plugin. Copy `.env.example` to `.env` and set a 
 docker compose up --build
 ```
 
-Open [Roomify on localhost](http://localhost:8080), choose **Try a sample plan**, and wait for three room overlays. Select a room, rename it, change its bounds in the inspector, and save. Reselect the project or refresh and reopen it to confirm the changes persisted. You can draw a custom rectangle on the plan or add one from the keyboard using **Add centered room**.
+Open [Roomify on localhost](http://localhost:8080), choose **Try sample plan**, and wait for three room overlays. Select a room, rename it, change its bounds in the inspector, and save. Reselect the project or refresh and reopen it to confirm the changes persisted. You can draw a custom rectangle on the plan or add one from the keyboard using **Add centered room**.
 
 `docker compose down` stops the services and preserves projects in the PostgreSQL volume.
 
@@ -44,6 +57,8 @@ cd frontend
 pnpm install --frozen-lockfile
 pnpm run build
 pnpm test
+pnpm exec playwright install --with-deps chromium
+pnpm run test:browser
 ```
 
 Use Node.js 24 and pnpm 11.25.0 for the standalone frontend build.
@@ -115,7 +130,7 @@ Choose a style, lighting and floor finish, then generate a design. **Local mock*
 
 The prompt asks the model to follow the footprint, relative room sizes, doors, windows and circulation. Compare the result with the original drawing before using it. Furnishings, proportions, openings and boundaries can differ. The source raster remains the reference even after a user edits a room overlay.
 
-**Regenerate** creates a separate history entry using the current controls. Select an earlier entry in **Saved designs** to compare its image with the plan. **Reuse design settings** copies that entry's style, lighting and floor finish into the controls. The selected renderer stays visible, including the cost notice for OpenAI.
+**Regenerate** creates a separate history entry using the current controls. Select an earlier entry in **Saved designs** to compare its image with the plan. **Reuse selected design settings** copies that entry's style, lighting and floor finish into the controls. The selected renderer stays visible, including the cost notice for OpenAI.
 
 ### Enable live generation
 
