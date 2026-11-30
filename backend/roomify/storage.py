@@ -1,6 +1,6 @@
 import os
 
-from sqlalchemy import JSON, LargeBinary, String, create_engine
+from sqlalchemy import JSON, ForeignKey, LargeBinary, String, create_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 from sqlalchemy.engine import URL
 
@@ -20,6 +20,21 @@ class Project(Base):
     status: Mapped[str] = mapped_column(String(12), default="queued", index=True)
     rooms: Mapped[list] = mapped_column(JSON, default=list)
     revision: Mapped[int] = mapped_column(default=0)
+
+
+class Design(Base):
+    __tablename__ = "designs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
+    style: Mapped[str]
+    provider: Mapped[str]
+    model: Mapped[str]
+    status: Mapped[str] = mapped_column(default="queued", index=True)
+    created_at: Mapped[int]
+    started_at: Mapped[int | None]
+    error: Mapped[str | None]
+    image: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
 
 
 engine = create_engine(

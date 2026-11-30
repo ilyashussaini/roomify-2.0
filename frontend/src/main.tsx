@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent, type PointerEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { request, samplePlan, type Project, type ProjectCard, type Room } from './api'
 import './style.css'
+import { DesignStudio } from './DesignStudio'
 
 type Point = { x: number; y: number }
 type Draft = { start: Point; end: Point }
@@ -183,6 +184,7 @@ function App() {
             <p className="muted" role="status">{project.status === 'queued' ? 'Detecting candidate rooms…' :
               project.status === 'failed' ? 'Detection failed. Add rooms manually.' :
               adding ? 'Drag a rectangle on the plan.' : dirty ? 'Unsaved edits' : 'All changes saved'}</p>
+            <DesignStudio key={project.id} projectId={project.id} />
           </> : <div className="welcome">
             <div className="plan-art" aria-hidden="true"><div /><div /><div /></div>
             <h1>Open a floor plan</h1>

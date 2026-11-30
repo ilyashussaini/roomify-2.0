@@ -52,7 +52,33 @@ Use Node.js 24 and pnpm 11.25.0 for the standalone frontend build.
 1. **Private demo.** Deploy the frontend, API, and continuously running worker with a managed PostgreSQL instance on a private network. Configure TLS, inject the database URL through the host secret manager, enable backups, set ingress upload limits, and monitor failed and long-queued projects. Put the demo behind access control or use synthetic data only within a private deployment. The local MVP has a shared project library and no user authentication.
 2. **Multi-user release.** Add authentication and project ownership, Alembic migrations, object storage with private image access, deletion and retention controls, and browser tests covering upload, drawing, saving, and reopening. Add worker timeouts and operational retry controls.
 3. **Measure detection quality.** Build a small, licensed, labeled fixture set with varied wall widths, openings, and annotations. Report detection precision and recall at a stated box overlap threshold before tuning the baseline.
-4. **Optional concept rendering.** Add a user-triggered generation job with server-only credentials from a secret manager, request limits, cost controls, and clear consent before a third-party provider receives uploaded content. Store generated concepts separately from the source plan and room geometry.
+## Design studio
+
+Open a saved project, choose Modern, Scandinavian, Minimalist, or Industrial, leave the renderer on **Local mock**, and select **Generate mock preview**. The local renderer extrudes dark strokes from the uploaded raster into a colored oblique view. The OpenAI renderer uses the normalized plan image as the reference for a furnished 3D-style concept. Room annotations remain separate from the reference image. AI output can deviate from the floor plan.
+
+The comparison shows the source and result side by side on desktop and stacked on mobile. Generate a second style, switch between entries under **Saved designs**, refresh, and reopen the project. PostgreSQL stores each output PNG with its project, timestamp, style, provider, model and job status. Existing databases get the new designs table at API startup.
+
+### Enable live generation
+
+Set `VISUALIZATION_PROVIDER=openai` in your private root `.env`, supply a billed, image-enabled `OPENAI_API_KEY`, and choose an accessible `OPENAI_IMAGE_MODEL` (default `gpt-image-2`). Run `docker compose up -d --build` to apply the configuration. Select **OpenAI** and **Generate with OpenAI** in the studio. Only the worker container receives the key. Each live request uploads the plan to OpenAI and can incur a charge. [OpenAI image edits API](https://developers.openai.com/api/reference/resources/images/methods/edit)
+
+The API permits one active design per project. A worker commits the running state before contacting the provider and saves the result in a separate transaction. Interrupted jobs older than 15 minutes are marked failed during worker polling. Submitting another live job requires a new action. Use `docker compose logs worker api` when investigating a failure.
+
+### Local Docker verification
+
+1. Copy `.env.example` to `.env` (PowerShell: `Copy-Item .env.example .env`). Set the database password as described above. Leave mock mode enabled and the provider key empty.
+2. Run `docker compose up -d --build` and `docker compose ps`. Open [the editor](http://localhost:8080), load the sample, save a room edit, and generate two styles. Use **Saved designs** to compare them.
+3. Run `docker compose down`, then `docker compose up -d`. Reopen the project and confirm the room edit and both design images persisted.
+4. Run the test and build commands below from the repository root. Backend tests use disposable SQLite files by default. CI also exercises the original API lifecycle against PostgreSQL.
+
+```sh
+docker build --target test -t roomify-backend-tests ./backend
+docker run --rm roomify-backend-tests
+docker build --target build -t roomify-frontend-tests ./frontend
+docker run --rm roomify-frontend-tests pnpm test
+```
+
+The frontend image build type-checks and produces the production bundle. The tests cover ready, pending and failed comparison views. Backend tests exercise style-dependent mock output, persistence, project isolation, duplicate pending jobs, missing credentials, and the image-edit request with a stubbed provider.
 
 ## Origin and credits
 

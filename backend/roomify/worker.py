@@ -6,6 +6,7 @@ from sqlalchemy.exc import OperationalError
 
 from .storage import Project, Session
 from .vision import detect_rooms
+from .render import process_design
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +34,8 @@ def main():
     logging.basicConfig(level=logging.INFO)
     while True:
         try:
-            if process_one():
+            detected = process_one()
+            if process_design(Session) or detected:
                 continue
         except OperationalError:
             logger.warning("Database unavailable. Retrying in one second.")

@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "test": "vite build --ssr src/DesignStudio.tsx --outDir node_modules/.roomify-test && node --test tests/comparison.test.mjs",
     "build": "tsc --noEmit && vite build"
   },
   "dependencies": {

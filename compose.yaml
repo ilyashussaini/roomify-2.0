@@ -1,6 +1,8 @@
 x-backend: &backend
   build: ./backend
-  environment:
+  environment: &backend-env
+    VISUALIZATION_PROVIDER: ${VISUALIZATION_PROVIDER:-mock}
+    OPENAI_IMAGE_MODEL: ${OPENAI_IMAGE_MODEL:-gpt-image-2}
     POSTGRES_HOST: db
     POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
 
@@ -30,6 +32,9 @@ services:
       retries: 20
   worker:
     <<: *backend
+    environment:
+      <<: *backend-env
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
     command: ["python", "-m", "roomify.worker"]
     depends_on:
       api:

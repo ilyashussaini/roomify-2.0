@@ -1,4 +1,7 @@
 from contextlib import asynccontextmanager
+import os
+import time
+from typing import Literal
 from uuid import uuid4
 
 from fastapi import FastAPI, File, Form, HTTPException, Response, UploadFile
@@ -7,7 +10,8 @@ from PIL import Image
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import select, update
 
-from .storage import Base, Project, Session, engine
+from .storage import Base, Design, Project, Session, engine
+from .render import STYLES
 from .vision import normalize_image
 
 MAX_UPLOAD = 10 * 1024 * 1024
@@ -121,3 +125,52 @@ def save_rooms(project_id: str, edit: RoomEdit):
             require_project(session, project_id)
             raise HTTPException(409, "Project changed or detection is pending. Reopen it before saving.")
         return project_data(result)
+
+class DesignRequest(BaseModel):
+    style: Literal["Modern", "Scandinavian", "Minimalist", "Industrial"]
+    provider: Literal["mock", "openai"]
+
+
+def design_data(job):
+    return {key: getattr(job, key) for key in
+            ("id", "style", "provider", "model", "status", "created_at", "error")}
+
+
+@app.get("/api/projects/{project_id}/designs")
+def list_designs(project_id: str):
+    with Session() as session:
+        require_project(session, project_id)
+        jobs = session.scalars(select(Design).where(Design.project_id == project_id)
+                               .order_by(Design.created_at.desc(), Design.id.desc()))
+        return {"live": os.getenv("VISUALIZATION_PROVIDER") == "openai",
+                "styles": list(STYLES), "designs": [design_data(job) for job in jobs]}
+
+
+@app.post("/api/projects/{project_id}/designs", status_code=202)
+def queue_design(project_id: str, body: DesignRequest):
+    if body.provider == "openai" and os.getenv("VISUALIZATION_PROVIDER") != "openai":
+        raise HTTPException(422, "Live generation is disabled.")
+    with Session.begin() as session:
+        project = session.get(Project, project_id, with_for_update=True)
+        if not project:
+            raise HTTPException(404, "Project not found.")
+        if session.scalar(select(Design.id).where(Design.project_id == project_id,
+                          Design.status.in_(["running", "queued"])).limit(1)):
+            raise HTTPException(409, "A design is already in progress.")
+        job = Design(id=str(uuid4()), project_id=project_id, provider=body.provider,
+                     style=body.style, created_at=int(time.time()),
+                     model=os.getenv("OPENAI_IMAGE_MODEL", "gpt-image-2") if body.provider == "openai" else "oblique-v1")
+        session.add(job)
+        session.flush()
+        return design_data(job)
+
+
+@app.get("/api/projects/{project_id}/designs/{design_id}/image")
+def design_image(project_id: str, design_id: str):
+    with Session() as session:
+        job = session.get(Design, design_id)
+        if not job or job.project_id != project_id:
+            raise HTTPException(404, "Design not found.")
+        if job.status != "ready":
+            raise HTTPException(409, "The design image is unavailable.")
+        return Response(job.image, media_type="image/png")
